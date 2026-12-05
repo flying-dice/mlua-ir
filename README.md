@@ -86,6 +86,15 @@ mlua-ir = { git = "https://github.com/flying-dice/mlua-ir.git" }
 
 Turn on `features = ["send"]` when your mlua has `send`. Luau only, for now.
 
+The macros write their paths from `::mlua_ir` (mlua as `::mlua_ir::__private::mlua`). A crate may instead reach
+mlua-ir through a crate that re-exports it, so that one dependency pins both: a neoc native module depends only on
+`neoc-module`, which re-exports `mlua_ir` and `mlua`, and writes `use neoc_module::{mlua, mlua_ir};`. The macros read
+the using crate's Cargo.toml: a direct `mlua-ir` dependency (under any name) wins; otherwise they use
+`neoc_module::mlua_ir`. `crates/mlua-ir/tests/reexport` builds every macro that way.
+
+`mlua_ir::Null` is the null of formats that have one (JSON `null`, YAML `~`): `pub const null: mlua_ir::Null =
+mlua_ir::Null;` exports the null light userdata (`mlua::Value::NULL`), declared `unknown` with its reason.
+
 ```sh
 cargo run -p mlua-ir-demo --bin schema   # write generated/: schema.json, types.d.luau, types.d.ts
 ```

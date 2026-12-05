@@ -1,0 +1,5 @@
+# A crate that reaches mlua-ir only through a re-export, as a neoc module does through `neoc-module`: built and
+# tested by tests/reexport.rs. Its own workspace, so it is not one of mlua-ir's.
+[workspace]
+resolver = "3"
+members = ["neoc-module", "user"]

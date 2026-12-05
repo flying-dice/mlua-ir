@@ -1,0 +1,10 @@
+[package]
+name = "neoc-module"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Stands in for neoc's neoc-module: re-exports mlua and mlua-ir"
+
+[dependencies]
+mlua = { version = "0.12.2", features = ["luau"] }
+mlua-ir = { path = "../../.." }

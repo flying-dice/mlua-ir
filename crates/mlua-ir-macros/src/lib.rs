@@ -9,9 +9,10 @@ mod derive;
 mod function;
 mod module;
 mod object;
+mod root;
 
 fn emit(result: syn::Result<proc_macro2::TokenStream>) -> TokenStream {
-    result.unwrap_or_else(syn::Error::into_compile_error).into()
+    root::reroot(result.unwrap_or_else(syn::Error::into_compile_error)).into()
 }
 
 /// `#[module("std:text")] pub mod text { ... }` exports every `pub fn`, `pub const` and `pub` userdata type inside;

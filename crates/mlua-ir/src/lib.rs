@@ -6,6 +6,9 @@
 //!   generics and other crates' types, which a macro cannot see.
 //! - [`schema`] collects every linked module into an [`ir::Ir`]; [`install`] puts them into a Lua state.
 
+// The macros write paths from `::mlua_ir`, which this lets mlua-ir's own tests and doc examples use too.
+extern crate self as mlua_ir;
+
 pub mod ir;
 
 mod bytes;
@@ -15,6 +18,7 @@ mod error;
 mod foreign;
 mod harvest;
 mod host;
+mod null;
 mod object;
 mod registry;
 mod returns;
@@ -30,6 +34,7 @@ pub use convert::{FromLuaArg, IntoLuaRet, SerdeShape, expected, from_serde, to_s
 pub use error::{Caught, LuaError, Raise, Raised, common_fields, error_value};
 pub use foreign::Foreign;
 pub use host::{Body, Call, Erased, Host, set_host};
+pub use null::Null;
 pub use object::ObjectDef;
 pub use registry::{Definition, Registry};
 pub use returns::IntoReturn;

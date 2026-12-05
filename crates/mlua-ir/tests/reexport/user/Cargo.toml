@@ -1,0 +1,10 @@
+[package]
+name = "user"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Uses mlua-ir's macros with mlua-ir reached only through neoc-module"
+
+[dependencies]
+neoc-module = { path = "../neoc-module" }
+serde = { version = "1", features = ["derive"] }
