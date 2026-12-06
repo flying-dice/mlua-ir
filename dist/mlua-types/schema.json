@@ -2,6 +2,45 @@
   "version": "0.1.0",
   "modules": [
     {
+      "name": "@demo/greet",
+      "kind": "require",
+      "doc": null,
+      "functions": [
+        {
+          "name": "hello",
+          "doc": "A greeting for `name`.\n\n```luau\nassert(greet.hello(\"ada\") == \"hello, ada\")\nlocal _, err = greet.hello(\"\")\nassert(err ~= nil and err.kind == \"nobody\")\n```",
+          "params": [
+            {
+              "name": "name",
+              "ty": {
+                "kind": "string"
+              },
+              "optional": false
+            }
+          ],
+          "returns": {
+            "kind": "fallible",
+            "ok": {
+              "kind": "string"
+            },
+            "err": {
+              "kind": "named",
+              "name": "demo_greet_GreetError"
+            }
+          },
+          "raises": null,
+          "is_async": false
+        }
+      ],
+      "constants": [],
+      "objects": [
+        {
+          "name": "Tally",
+          "type_name": "demo_greet_Tally"
+        }
+      ]
+    },
+    {
       "name": "globals",
       "kind": "globals",
       "doc": null,
@@ -1278,6 +1317,100 @@
     }
   ],
   "types": [
+    {
+      "name": "demo_greet_GreetError",
+      "short_name": "GreetError",
+      "module": "@demo/greet",
+      "rust": "mlua_ir_demo::s20_scoped_names::greet::GreetError",
+      "doc": "Why there is no greeting.",
+      "body": {
+        "kind": "error",
+        "tag": "kind",
+        "variants": [
+          {
+            "tag_value": "nobody",
+            "doc": "The name is empty.",
+            "fields": []
+          }
+        ],
+        "common": [
+          {
+            "name": "message",
+            "doc": "What went wrong, for a person. Branch on `kind`, not on these words.",
+            "ty": {
+              "kind": "string"
+            },
+            "default": null,
+            "readonly": false
+          },
+          {
+            "name": "op",
+            "doc": "The call that failed (`std:fs.read`).",
+            "ty": {
+              "kind": "string"
+            },
+            "default": null,
+            "readonly": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "demo_greet_Tally",
+      "short_name": "Tally",
+      "module": "@demo/greet",
+      "rust": "mlua_ir_demo::s20_scoped_names::greet::Tally",
+      "doc": "How many greetings were given. Clones share one count.",
+      "body": {
+        "kind": "object",
+        "fields": [
+          {
+            "name": "count",
+            "doc": "The count so far.",
+            "ty": {
+              "kind": "integer",
+              "min": 0,
+              "max": 4294967295
+            },
+            "default": null,
+            "readonly": true
+          }
+        ],
+        "methods": [
+          {
+            "name": "add",
+            "doc": "Count one more; the new count.",
+            "params": [],
+            "returns": {
+              "kind": "one",
+              "ty": {
+                "kind": "integer",
+                "min": 0,
+                "max": 4294967295
+              }
+            },
+            "raises": null,
+            "is_async": false
+          }
+        ],
+        "statics": [
+          {
+            "name": "new",
+            "doc": "A tally at 0.\n\n```luau\nlocal tally = greet.Tally.new()\nassert(tally:add() == 1 and typeof(tally) == \"demo_greet_Tally\")\n```",
+            "params": [],
+            "returns": {
+              "kind": "one",
+              "ty": {
+                "kind": "named",
+                "name": "demo_greet_Tally"
+              }
+            },
+            "raises": null,
+            "is_async": false
+          }
+        ]
+      }
+    },
     {
       "name": "lib_json_JsonError",
       "short_name": "JsonError",

@@ -20,7 +20,7 @@ fn root() -> PathBuf {
 }
 
 fn file_stem(module: &str) -> String {
-    module.replace([':', '.', '/'], "_")
+    mlua_ir::ir::module_prefix(module)
 }
 
 /// Every output, as path → content.

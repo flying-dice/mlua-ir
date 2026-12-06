@@ -37,12 +37,10 @@ impl Registry {
         self.module = None;
     }
 
-    /// The qualified name of `short` in `module`: `std:geo` + `Point` is `std_geo_Point`.
+    /// The qualified name of `short` in `module`: `std:geo` + `Point` is `std_geo_Point`, `@neoc/geo` + `Point` is
+    /// `neoc_geo_Point` ([`crate::ir::qualified_name`]).
     pub fn qualify(module: Option<&str>, short: &str) -> String {
-        match module {
-            Some(module) => format!("{}_{short}", module.replace([':', '.', '-', '/'], "_")),
-            None => short.to_owned(),
-        }
+        crate::ir::qualified_name(module, short)
     }
 
     /// Registers a named type (once) and returns a reference to it. `define` runs only the first time; a

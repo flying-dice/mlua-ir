@@ -56,7 +56,7 @@ fn run_all(what: &str, scripts: impl IntoIterator<Item = (String, String)>) {
 #[test]
 fn every_scenario_script_runs() {
     let files = luau_files(&root().join("lua"));
-    assert_eq!(files.len(), 19, "one script per scenario 01..19");
+    assert_eq!(files.len(), 20, "one script per scenario 01..20");
     run_all(
         "scenario",
         files.iter().map(|file| {
@@ -156,6 +156,27 @@ fn the_schema_reads_every_shape() {
         ],
         "every unknown says why, and there are no others"
     );
+}
+
+/// `@demo/greet` and `std:geo` alike: every type and module type the declarations name is an identifier.
+#[test]
+fn every_declared_name_is_an_identifier() {
+    let ir = mlua_ir_demo::schema();
+    let identifier = |name: &str| {
+        let mut chars = name.chars();
+        chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+    let names: Vec<String> = ir
+        .types
+        .iter()
+        .map(|t| t.name.clone())
+        .chain(ir.modules.iter().map(|m| mlua_ir::ir::module_prefix(&m.name)))
+        .collect();
+    let bad: Vec<&String> = names.iter().filter(|n| !identifier(n)).collect();
+    assert!(bad.is_empty(), "not identifiers: {bad:?}");
+    for expected in ["demo_greet", "demo_greet_GreetError", "demo_greet_Tally", "std_geo_Point"] {
+        assert!(names.iter().any(|n| n == expected), "{expected} is declared");
+    }
 }
 
 fn all_unknown_reasons(ir: &Ir) -> Vec<String> {

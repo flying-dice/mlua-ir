@@ -41,6 +41,11 @@ read: (path: string) -> (string?, std_fs_FsError?)
 
 The error kinds are a declared union, so `err.kind == "not_found"` narrows in both Luau and TypeScript.
 
+Type names come from the module's name. A module named the way Luau's require-by-string names one,
+`#[mlua_ir::module("@neoc/fs")]`, is still `require("@neoc/fs")` in a script, and its types drop the `@`:
+`neoc_fs_FsError` (`mlua_ir::ir::module_prefix` makes every name an identifier). A TypeScriptToLua project lists the
+scope in `noResolvePaths` (`"@neoc/*"`), as it does `std:*`.
+
 ## How it works
 
 The macros only gather names, docs and signatures. Traits do the typing (`Shape`, `IntoReturn`, `FromLuaArg`), so

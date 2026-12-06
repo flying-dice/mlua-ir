@@ -21,6 +21,7 @@ import * as names from 'std:names'
 import * as docker_models from 'vnd:docker_models'
 import * as json from 'lib:json'
 import * as bollard from 'vnd:bollard'
+import * as greet from '@demo/greet'
 
 function check(this: void, condition: boolean, what: string): void {
   if (!condition) {
@@ -114,3 +115,9 @@ const [containers] = docker.list_containers({ all: true })
 check(containers !== undefined && containers.length === 2, 'list_containers')
 const [, conflict] = docker.create_container('web', { Image: 'nginx:1.27' })
 check(conflict !== undefined && conflict.kind === 'conflict', 'conflict')
+
+// 20 a scoped name
+const tally: greet.Tally = greet.Tally.new()
+check(tally.add() === 1 && tally.count === 1, 'tally')
+const [hello, nobody] = greet.hello('')
+check(hello === undefined && nobody !== undefined && nobody.kind === 'nobody', 'hello')

@@ -2,9 +2,9 @@
 
 use mlua_ir::ir::{Function, Ir, Module, ModuleKind, Ty, TypeDef};
 
-/// The qualified name of a module's own type: `std:text` is `std_text`.
+/// The qualified name of a module's own type: `std:text` is `std_text`, `@neoc/text` is `neoc_text`.
 pub fn module_type(module: &Module) -> String {
-    module.name.replace([':', '.', '-', '/'], "_")
+    mlua_ir::ir::module_prefix(&module.name)
 }
 
 /// The types a module owns, in name order.

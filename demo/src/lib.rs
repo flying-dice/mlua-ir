@@ -20,6 +20,7 @@ pub mod s16_foreign_types;
 pub mod s17_genuinely_unknown;
 pub mod s18_whole_module_bollard;
 pub mod s19_host_state_and_bytes;
+pub mod s20_scoped_names;
 
 /// The version the schema is published under.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -28,11 +28,13 @@ pub fn expand(args: TokenStream, mut block: ItemImpl) -> syn::Result<TokenStream
         Type::Path(p) => p.path.segments.last().map(|s| s.ident.to_string()).unwrap_or_default(),
         other => return Err(syn::Error::new_spanned(other, "`#[object]` goes on `impl SomeType`")),
     };
-    // The name its declaration has (`std_time_Duration`): `typeof(x)` returns a userdata's `__type`.
-    let type_name = match &module {
-        Some(m) => format!("{}_{short}", m.replace([':', '.', '-', '/'], "_")),
-        None => short.clone(),
+    // The name its declaration has (`std_time_Duration`, `neoc_time_Duration`): `typeof(x)` returns a userdata's
+    // `__type`. Worked out by the one function that names types, when the metatable is made.
+    let module_arg = match &module {
+        Some(m) => quote!(::core::option::Option::Some(#m)),
+        None => quote!(::core::option::Option::None),
     };
+    let type_name = quote!(::mlua_ir::ir::qualified_name(#module_arg, #short));
     let base = match &module {
         Some(m) => format!("{m}.{short}"),
         None => short.clone(),

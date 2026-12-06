@@ -9,6 +9,7 @@ import * as fs from 'std:fs'
 import * as json from 'lib:json'
 import * as collections from 'std:collections'
 import * as docker_models from 'vnd:docker_models'
+import * as greet from '@demo/greet'
 
 // @ts-expect-error `width` is not optional
 text.pad('x')
@@ -33,3 +34,5 @@ docker_models.sample()[0]?.Nmaes
 // @ts-expect-error Docker has no container state "sleeping"
 const state: NonNullable<docker_models.ContainerSummary['State']> = 'sleeping'
 export { kind, state }
+// @ts-expect-error `@demo/greet` has no error of kind "missing"
+const greetKind: greet.GreetError['kind'] = 'missing'

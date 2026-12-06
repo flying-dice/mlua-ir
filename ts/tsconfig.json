@@ -26,7 +26,8 @@
     "noResolvePaths": [
       "std:*",
       "lib:*",
-      "vnd:*"
+      "vnd:*",
+      "@demo/*"
     ]
   }
 }

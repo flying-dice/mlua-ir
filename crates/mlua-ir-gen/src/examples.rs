@@ -33,7 +33,8 @@ pub fn examples(ir: &Ir) -> Vec<Example> {
     for m in &ir.modules {
         let prelude = match m.kind {
             ModuleKind::Require => {
-                let short = m.name.rsplit(':').next().unwrap_or(&m.name);
+                // the last part of the name: `std:blob` and `@neoc/blob` are both `blob`
+                let short = m.name.rsplit([':', '/']).next().unwrap_or(&m.name).trim_start_matches('@');
                 format!("--!strict\nlocal {short} = require(\"{}\")\n", m.name)
             }
             ModuleKind::Globals => "--!strict\n".to_owned(),

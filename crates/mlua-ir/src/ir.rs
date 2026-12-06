@@ -125,6 +125,29 @@ pub enum Ty {
     Stream { item: Box<Ty>, error: Box<Ty> },
 }
 
+/// The prefix a module's own types are qualified with: a valid, readable identifier made from the module's name.
+///
+/// A leading `@` is dropped and every other character an identifier cannot hold becomes `_`, so a require-by-string
+/// name reads as itself: `std:fs` is `std_fs`, `@neoc/fs` is `neoc_fs`, `@lute/crypto` is `lute_crypto`. A name that
+/// would start with a digit gets a leading `_`. Two modules whose names differ only in those characters
+/// (`@neoc/fs` and `neoc:fs`) share a prefix; a runtime offers one or the other.
+pub fn module_prefix(module: &str) -> String {
+    let name = module.strip_prefix('@').unwrap_or(module);
+    let mut prefix: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
+    if prefix.is_empty() || prefix.starts_with(|c: char| c.is_ascii_digit()) {
+        prefix.insert(0, '_');
+    }
+    prefix
+}
+
+/// The qualified name of the type `short` of `module` ([`module_prefix`] + `_` + `short`); `short` alone without one.
+pub fn qualified_name(module: Option<&str>, short: &str) -> String {
+    match module {
+        Some(module) => format!("{}_{short}", module_prefix(module)),
+        None => short.to_owned(),
+    }
+}
+
 impl Ty {
     pub fn optional(inner: Ty) -> Ty {
         match inner {
@@ -202,4 +225,31 @@ pub struct Variant {
     pub tag_value: String,
     pub doc: Option<String>,
     pub fields: Vec<Field>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{module_prefix, qualified_name};
+
+    #[test]
+    fn a_scheme_name_keeps_its_prefix() {
+        assert_eq!(module_prefix("std:fs"), "std_fs");
+        assert_eq!(module_prefix("vnd:docker_models"), "vnd_docker_models");
+        assert_eq!(qualified_name(Some("std:geo"), "Point"), "std_geo_Point");
+    }
+
+    #[test]
+    fn a_scoped_name_drops_its_at_and_reads_as_itself() {
+        assert_eq!(module_prefix("@neoc/fs"), "neoc_fs");
+        assert_eq!(module_prefix("@neoc/fs-extra"), "neoc_fs_extra");
+        assert_eq!(module_prefix("@lute/crypto"), "lute_crypto");
+        assert_eq!(qualified_name(Some("@neoc/fs"), "FsError"), "neoc_fs_FsError");
+    }
+
+    #[test]
+    fn a_prefix_is_always_an_identifier() {
+        assert_eq!(module_prefix("@1st/x"), "_1st_x");
+        assert_eq!(module_prefix("@"), "_");
+        assert_eq!(qualified_name(None, "Point"), "Point");
+    }
 }
