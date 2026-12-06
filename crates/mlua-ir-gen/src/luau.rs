@@ -218,6 +218,7 @@ pub fn ty(t: &Ty) -> String {
         Ty::Boolean => "boolean".into(),
         Ty::Integer { .. } | Ty::Number => "number".into(),
         Ty::String => "string".into(),
+        Ty::Buffer => "buffer".into(),
         // Luau cannot narrow `unknown` to anything a script can index, so genuinely unknown data (which always says
         // why, in the IR) is `any` here; TypeScript, which narrows `unknown`, keeps it.
         Ty::Unknown { .. } => "any".into(),

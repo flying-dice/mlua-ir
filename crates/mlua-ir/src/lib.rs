@@ -28,7 +28,7 @@ mod stream;
 mod unknown;
 mod validate;
 
-pub use bytes::Bytes;
+pub use bytes::{Buffer, Bytes};
 pub use callback::{Callback, name_params};
 pub use convert::{FromLuaArg, IntoLuaRet, SerdeShape, expected, from_serde, to_serde};
 pub use error::{Caught, LuaError, Raise, Raised, common_fields, error_value};

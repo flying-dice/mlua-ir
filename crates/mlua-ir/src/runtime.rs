@@ -83,7 +83,7 @@ pub fn no_more_args(mut rest: impl Iterator<Item = Value>, op: &str, taken: usiz
 
 /// A parameter's IR; `callback_names` are the names a `Callback<fn(name: T) -> R>` parameter's signature gives.
 pub fn param<T: Shape>(reg: &mut Registry, name: &str, callback_names: &[&str]) -> Param {
-    let mut ty = T::shape(reg);
+    let mut ty = T::input_shape(reg);
     crate::callback::name_params(&mut ty, callback_names);
     Param { name: name.to_owned(), ty, optional: T::OPTIONAL_PARAM, variadic: T::VARIADIC }
 }

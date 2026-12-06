@@ -10,6 +10,7 @@ import * as json from 'lib:json'
 import * as collections from 'std:collections'
 import * as docker_models from 'vnd:docker_models'
 import * as greet from '@demo/greet'
+import * as blob from 'std:blob'
 
 // @ts-expect-error `width` is not optional
 text.pad('x')
@@ -36,3 +37,5 @@ const state: NonNullable<docker_models.ContainerSummary['State']> = 'sleeping'
 export { kind, state }
 // @ts-expect-error `@demo/greet` has no error of kind "missing"
 const greetKind: greet.GreetError['kind'] = 'missing'
+// @ts-expect-error a string is not a buffer: `length` takes a buffer only
+blob.length('abc')

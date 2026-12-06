@@ -166,12 +166,20 @@
       "functions": [
         {
           "name": "to_hex",
-          "doc": "The hex text of raw bytes (any byte, including `\\0`).\n\n```luau\nassert(blob.to_hex(\"\\0\\255a\") == \"00ff61\")\n```",
+          "doc": "The hex text of raw bytes (any byte, including `\\0`), from a string or a buffer.\n\n```luau\nassert(blob.to_hex(\"\\0\\255a\") == \"00ff61\")\nassert(blob.to_hex(buffer.fromstring(\"\\0\\255a\")) == \"00ff61\")\n```",
           "params": [
             {
               "name": "data",
               "ty": {
-                "kind": "string"
+                "kind": "union",
+                "members": [
+                  {
+                    "kind": "string"
+                  },
+                  {
+                    "kind": "buffer"
+                  }
+                ]
               },
               "optional": false
             }
@@ -205,6 +213,54 @@
             "err": {
               "kind": "named",
               "name": "std_blob_HexError"
+            }
+          },
+          "raises": null,
+          "is_async": false
+        },
+        {
+          "name": "hex_buffer",
+          "doc": "The raw bytes of hex text, as a buffer.\n\n```luau\nlocal data = assert(blob.hex_buffer(\"00ff61\"))\nassert(buffer.len(data) == 3 and buffer.readu8(data, 1) == 255)\nassert(buffer.tostring(data) == \"\\0\\255a\")\n```",
+          "params": [
+            {
+              "name": "text",
+              "ty": {
+                "kind": "string"
+              },
+              "optional": false
+            }
+          ],
+          "returns": {
+            "kind": "fallible",
+            "ok": {
+              "kind": "buffer"
+            },
+            "err": {
+              "kind": "named",
+              "name": "std_blob_HexError"
+            }
+          },
+          "raises": null,
+          "is_async": false
+        },
+        {
+          "name": "length",
+          "doc": "How many bytes a buffer holds: a parameter that takes a buffer and nothing else.\n\n```luau\nassert(blob.length(buffer.create(4)) == 4)\n```",
+          "params": [
+            {
+              "name": "data",
+              "ty": {
+                "kind": "buffer"
+              },
+              "optional": false
+            }
+          ],
+          "returns": {
+            "kind": "one",
+            "ty": {
+              "kind": "integer",
+              "min": 0,
+              "max": 18446744073709551615
             }
           },
           "raises": null,

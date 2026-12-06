@@ -108,6 +108,8 @@ pub enum Ty {
     Integer { min: i64, max: u64 },
     Number,
     String,
+    /// A Luau `buffer`: binary data in a fixed-size, mutable block (`mlua_ir::Buffer`).
+    Buffer,
     /// The one allowed "anything": the shape is decided at run time by data no one controls. Always says why.
     Unknown { reason: String },
     Optional { inner: Box<Ty> },

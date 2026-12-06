@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use mlua_ir::ir::{Ir, Param, Ty};
+use mlua_ir::ir::{Ir, Param, Returns, Ty};
 use mlua_ir_gen::{Level, diff, examples};
 
 fn root() -> PathBuf {
@@ -103,7 +103,8 @@ fn what_the_declarations_refuse_is_refused_at_run_time() {
         (r#"require("vnd:docker_models").line({ State = "sleeping" })"#, "State: expected one of \"\", \"created\", \"running\""),
         (r#"require("std:math2").TAU = 3"#, "readonly"),
         (r#"require("std:collections").Counter.new().increment()"#, "bad argument `self` to `Counter.increment`"),
-        (r#"require("std:blob").to_hex(1)"#, "std:blob.to_hex: argument #1 'data': expected a string, got 1"),
+        (r#"require("std:blob").to_hex(1)"#, "std:blob.to_hex: argument #1 'data': expected a string or a buffer, got 1"),
+        (r#"require("std:blob").length("abc")"#, "std:blob.length: argument #1 'data': expected a buffer, got \"abc\""),
         (r#"require("nope:module")"#, "no module named \"nope:module\""),
     ];
     for (code, expected) in cases {
@@ -156,6 +157,19 @@ fn the_schema_reads_every_shape() {
         ],
         "every unknown says why, and there are no others"
     );
+}
+
+/// `Bytes` is declared `string | buffer` where a script passes it and `string` where it is given back; `Buffer` is
+/// `buffer` both ways.
+#[test]
+fn bytes_take_a_string_or_a_buffer_and_a_buffer_is_a_buffer() {
+    let ir = mlua_ir_demo::schema();
+    let blob = ir.modules.iter().find(|m| m.name == "std:blob").expect("std:blob");
+    let function = |name: &str| blob.functions.iter().find(|f| f.name == name).expect("the function");
+    assert_eq!(function("to_hex").params[0].ty, Ty::Union { members: vec![Ty::String, Ty::Buffer] });
+    assert!(matches!(&function("from_hex").returns, Returns::Fallible { ok: Ty::String, .. }), "Bytes returns a string");
+    assert!(matches!(&function("hex_buffer").returns, Returns::Fallible { ok: Ty::Buffer, .. }), "Buffer returns a buffer");
+    assert_eq!(function("length").params[0].ty, Ty::Buffer);
 }
 
 /// `@demo/greet` and `std:geo` alike: every type and module type the declarations name is an identifier.

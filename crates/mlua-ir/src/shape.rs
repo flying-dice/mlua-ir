@@ -12,6 +12,14 @@ pub trait Shape {
     /// The type as a script sees it. A named type registers its definition in `reg` and returns a reference.
     fn shape(reg: &mut Registry) -> Ty;
 
+    /// The type as a script may pass it, where that is wider than what it is given back: [`crate::Bytes`] takes a
+    /// `string` or a `buffer` and is returned as a `string`. Parameters are declared with it; defaults to
+    /// [`Shape::shape`]. Options, lists, sets, maps and boxes pass it through; a record's fields are declared with
+    /// `shape` (narrower than they accept, so still sound).
+    fn input_shape(reg: &mut Registry) -> Ty {
+        Self::shape(reg)
+    }
+
     /// A parameter of this type may be left out by the caller.
     const OPTIONAL_PARAM: bool = false;
 
@@ -27,6 +35,9 @@ pub struct Variadic<T>(pub Vec<T>);
 impl<T: Shape> Shape for Variadic<T> {
     fn shape(reg: &mut Registry) -> Ty {
         T::shape(reg)
+    }
+    fn input_shape(reg: &mut Registry) -> Ty {
+        T::input_shape(reg)
     }
     const OPTIONAL_PARAM: bool = true;
     const VARIADIC: bool = true;
@@ -99,12 +110,18 @@ impl<T: Shape> Shape for Option<T> {
     fn shape(reg: &mut Registry) -> Ty {
         Ty::optional(T::shape(reg))
     }
+    fn input_shape(reg: &mut Registry) -> Ty {
+        Ty::optional(T::input_shape(reg))
+    }
     const OPTIONAL_PARAM: bool = true;
 }
 
 impl<T: Shape> Shape for Box<T> {
     fn shape(reg: &mut Registry) -> Ty {
         T::shape(reg)
+    }
+    fn input_shape(reg: &mut Registry) -> Ty {
+        T::input_shape(reg)
     }
 }
 
@@ -113,6 +130,9 @@ macro_rules! list_shape {
         impl<T: Shape> Shape for $c<T> {
             fn shape(reg: &mut Registry) -> Ty {
                 Ty::List { item: Box::new(T::shape(reg)) }
+            }
+            fn input_shape(reg: &mut Registry) -> Ty {
+                Ty::List { item: Box::new(T::input_shape(reg)) }
             }
         }
     )*};
@@ -123,16 +143,25 @@ impl<T: Shape, S> Shape for HashSet<T, S> {
     fn shape(reg: &mut Registry) -> Ty {
         Ty::List { item: Box::new(T::shape(reg)) }
     }
+    fn input_shape(reg: &mut Registry) -> Ty {
+        Ty::List { item: Box::new(T::input_shape(reg)) }
+    }
 }
 
 impl<K: Shape, V: Shape, S> Shape for HashMap<K, V, S> {
     fn shape(reg: &mut Registry) -> Ty {
         Ty::Map { key: Box::new(K::shape(reg)), value: Box::new(V::shape(reg)) }
     }
+    fn input_shape(reg: &mut Registry) -> Ty {
+        Ty::Map { key: Box::new(K::input_shape(reg)), value: Box::new(V::input_shape(reg)) }
+    }
 }
 
 impl<K: Shape, V: Shape> Shape for BTreeMap<K, V> {
     fn shape(reg: &mut Registry) -> Ty {
         Ty::Map { key: Box::new(K::shape(reg)), value: Box::new(V::shape(reg)) }
+    }
+    fn input_shape(reg: &mut Registry) -> Ty {
+        Ty::Map { key: Box::new(K::input_shape(reg)), value: Box::new(V::input_shape(reg)) }
     }
 }

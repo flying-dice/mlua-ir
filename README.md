@@ -61,8 +61,12 @@ The one escape hatch, `Unknown<Reason>`, won't compile without saying why no sha
 
 Functions, globals and constants, typed tables, options tables with defaults, string and tagged unions, lists and
 maps, multiple returns, `nil` for absence, returned and raised errors, userdata with fields, methods and
-constructors, `tostring`, async functions, streams, callbacks, validated strings, raw bytes, other crates' types, and
-a diff between two schemas that flags breaking changes.
+constructors, `tostring`, async functions, streams, callbacks, validated strings, raw bytes, Luau buffers, other
+crates' types, and a diff between two schemas that flags breaking changes.
+
+Binary data goes Lute's way: a `mlua_ir::Bytes` parameter takes a `string` or a `buffer` (declared
+`string | buffer`), and a function returns `mlua_ir::Buffer` for a Luau `buffer` (declared `buffer`; in TypeScript
+the opaque `mlua_Buffer`). A returned `Bytes` is still a `string`.
 
 ## Embedding
 

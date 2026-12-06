@@ -22,6 +22,7 @@ import * as docker_models from 'vnd:docker_models'
 import * as json from 'lib:json'
 import * as bollard from 'vnd:bollard'
 import * as greet from '@demo/greet'
+import * as blob from 'std:blob'
 
 function check(this: void, condition: boolean, what: string): void {
   if (!condition) {
@@ -115,6 +116,11 @@ const [containers] = docker.list_containers({ all: true })
 check(containers !== undefined && containers.length === 2, 'list_containers')
 const [, conflict] = docker.create_container('web', { Image: 'nginx:1.27' })
 check(conflict !== undefined && conflict.kind === 'conflict', 'conflict')
+
+// 19 raw bytes: a string or a buffer in, a buffer out
+const [data] = blob.hex_buffer('00ff61')
+check(data !== undefined && blob.length(data) === 3 && blob.to_hex(data) === '00ff61', 'buffer')
+check(blob.to_hex('a') === '61', 'bytes from a string')
 
 // 20 a scoped name
 const tally: greet.Tally = greet.Tally.new()

@@ -2,6 +2,7 @@
 //!
 //! A function that takes `this: void` is called with `.`, a method with `:`. Multiple returns are TSTL's
 //! `LuaMultiReturn`; a fallible call is a union of tuples, so destructuring and checking the error narrows the value.
+//! A Luau `buffer` is the opaque `mlua_Buffer`, declared in the prelude next to `mlua_Stream`.
 
 use std::fmt::Write;
 
@@ -20,6 +21,14 @@ interface mlua_Stream<T, E> {
   items(): LuaIterable<T>
   /** Stops reading: later `next` calls return `[undefined, undefined]`. */
   close(): void
+}
+
+/**
+ * A Luau `buffer` (`mlua_ir::Buffer`): binary data a module gives or takes. TypeScriptToLua declares no `buffer`
+ * library, so a backend passes it on as it is; the brand keeps a `string` or a plain object from standing in for one.
+ */
+interface mlua_Buffer {
+  readonly __mlua_buffer: unique symbol
 }
 ";
 
@@ -233,6 +242,7 @@ pub fn ty(t: &Ty) -> String {
         Ty::Boolean => "boolean".into(),
         Ty::Integer { .. } | Ty::Number => "number".into(),
         Ty::String => "string".into(),
+        Ty::Buffer => "mlua_Buffer".into(),
         Ty::Unknown { .. } => "unknown".into(),
         Ty::Optional { inner } => format!("{} | undefined", wrapped(inner)),
         Ty::List { item } => format!("{}[]", wrapped(item)),

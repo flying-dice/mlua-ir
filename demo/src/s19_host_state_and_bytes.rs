@@ -1,9 +1,10 @@
-//! 19: The Lua state as a parameter, raw bytes, `tostring`, and a hint for the host.
+//! 19: The Lua state as a parameter, raw bytes (a string or a buffer in, a string or a buffer out), `tostring`, and a
+//! hint for the host.
 
 #[mlua_ir::module("std:blob")]
 pub mod blob {
     use mlua::Lua;
-    use mlua_ir::{Bytes, LuaError, Object};
+    use mlua_ir::{Buffer, Bytes, LuaError, Object};
     use serde::Serialize;
 
     /// Why hex text could not be read.
@@ -18,10 +19,11 @@ pub mod blob {
         NotHex { found: String },
     }
 
-    /// The hex text of raw bytes (any byte, including `\0`).
+    /// The hex text of raw bytes (any byte, including `\0`), from a string or a buffer.
     ///
     /// ```luau
     /// assert(blob.to_hex("\0\255a") == "00ff61")
+    /// assert(blob.to_hex(buffer.fromstring("\0\255a")) == "00ff61")
     /// ```
     pub fn to_hex(data: Bytes) -> String {
         data.iter().map(|b| format!("{b:02x}")).collect()
@@ -42,6 +44,26 @@ pub mod blob {
         let digit = |c: char| c.to_digit(16).ok_or_else(|| HexError::NotHex { found: c.to_string() });
         let digits: Vec<u32> = text.chars().map(digit).collect::<Result<_, _>>()?;
         Ok(Bytes(digits.chunks(2).map(|pair| (pair[0] * 16 + pair[1]) as u8).collect()))
+    }
+
+    /// The raw bytes of hex text, as a buffer.
+    ///
+    /// ```luau
+    /// local data = assert(blob.hex_buffer("00ff61"))
+    /// assert(buffer.len(data) == 3 and buffer.readu8(data, 1) == 255)
+    /// assert(buffer.tostring(data) == "\0\255a")
+    /// ```
+    pub fn hex_buffer(text: String) -> Result<Buffer, HexError> {
+        from_hex(text).map(Buffer::from)
+    }
+
+    /// How many bytes a buffer holds: a parameter that takes a buffer and nothing else.
+    ///
+    /// ```luau
+    /// assert(blob.length(buffer.create(4)) == 4)
+    /// ```
+    pub fn length(data: Buffer) -> usize {
+        data.len()
     }
 
     /// A global of the script's own state: the Lua state is a parameter the script does not pass.
