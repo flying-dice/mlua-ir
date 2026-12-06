@@ -85,3 +85,29 @@ fn a_cancelled_next_leaves_the_stream_readable() {
         other => panic!("the stream must still be readable, got {other:?}"),
     }
 }
+
+/// A coroutine that passes itself to `next` as an extra argument and is then abandoned while the read waits stays
+/// collectable: the pending read keeps only the stream, never the arguments after it.
+#[test]
+fn a_pending_next_lets_go_of_the_arguments_after_the_stream() {
+    let lua = Lua::new();
+    let (_tx, ud) = stream(&lua);
+    lua.globals().set("s", ud).unwrap();
+    // A table with weak keys sees whether the abandoned coroutine is still reachable.
+    let seen: mlua::Table = lua
+        .load(
+            r#"
+            local seen = setmetatable({}, { __mode = "k" })
+            local co = coroutine.create(function() s:next(coroutine.running()) end)
+            coroutine.resume(co)
+            assert(coroutine.status(co) == "suspended", "the read waits")
+            seen[co] = true
+            return seen
+            "#,
+        )
+        .eval()
+        .unwrap();
+    lua.gc_collect().unwrap();
+    lua.gc_collect().unwrap();
+    assert!(seen.pairs::<Value, Value>().next().is_none(), "the pending read kept the abandoned coroutine alive");
+}

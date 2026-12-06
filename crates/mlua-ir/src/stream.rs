@@ -182,6 +182,9 @@ impl<T: IntoLuaRet + MaybeSend + 'static, E: LuaError + MaybeSend> Stream<T, E> 
         Box::new(|lua: Lua, mut args: MultiValue| -> crate::AsyncReturn {
             Box::pin(async move {
                 let this = crate::runtime::this::<Self>(&lua, args.pop_front(), NEXT.name)?;
+                // Any further arguments are unused: drop them before the wait, so a pending read keeps nothing of the
+                // caller's reachable (a coroutine passed along and then abandoned must stay collectable).
+                drop(args);
                 let op = this.op;
                 let shared = this.shared.clone();
                 drop(this);
