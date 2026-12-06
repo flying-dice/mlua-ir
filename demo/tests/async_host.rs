@@ -71,12 +71,27 @@ async fn a_host_makes_async_functions_and_methods_on_the_built_ins_a_script_cann
         local blob = require("std:blob")
         assert(blob.global_type_later("print") == "function")
         assert(blob.Label.new("x"):text_later() == "x")
+        local events = require("std:events")
+        local tick, err = events.count_to(2):next()
+        assert(err == nil and tick.n == 1)
+        local seen = 0
+        for tick in events.count_to(3):items() do seen += tick.n end
+        assert(seen == 6)
         "#,
     )
     .await
     .expect("async functions and methods run with coroutine shadowed");
     let made = MADE.lock().expect("made").clone();
-    for expected in ["std:task.sleep", "std:task.Clock:wait", "std:blob.global_type_later", "std:blob.Label:text_later"] {
+    for expected in [
+        "std:task.sleep",
+        "std:task.Clock:wait",
+        "std:blob.global_type_later",
+        "std:blob.Label:text_later",
+        // a stream's reads too: `next` when the stream type's first value reaches the script, an `items` iterator
+        // each time the script asks for one
+        "Stream:next",
+        "Stream:items",
+    ] {
         assert!(made.iter().any(|m| m == expected), "the host made {expected}: {made:?}");
     }
 }

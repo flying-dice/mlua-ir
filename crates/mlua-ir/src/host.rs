@@ -3,8 +3,9 @@
 //! Without a host a call is a plain mlua call. A host, set once with [`set_host`], is asked about each call
 //! ([`Call`]): to open a tracing span around a synchronous one ([`Host::enter`]) and to run the body of an async
 //! one under its own rules ([`Host::wrap`]: a scheduler's turn, a timeout, a span). It sees functions, statics and
-//! userdata methods alike. It also builds the Lua function of every async function, static and method
-//! ([`Host::async_function`]), because how that function is made depends on the host's Lua state.
+//! userdata methods alike. It also builds the Lua function of every async function, static and method, a
+//! [`Stream`](crate::Stream)'s `next` and its `items` iterators included ([`Host::async_function`]), because how that
+//! function is made depends on the host's Lua state. mlua-ir makes no async function any other way.
 //!
 //! A function or method can hand the host an opaque hint with `#[host("...")]`; mlua-ir never reads it.
 //!

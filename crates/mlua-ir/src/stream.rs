@@ -19,7 +19,7 @@ use std::task::Poll;
 
 use futures::stream::StreamExt;
 use futures::task::AtomicWaker;
-use mlua::{Lua, MultiValue, UserData, UserDataMethods, UserDataRef, Value};
+use mlua::{Lua, MultiValue, UserData, UserDataFields, UserDataMethods, Value};
 
 use crate::convert::IntoLuaRet;
 use crate::error::{LuaError, raised};
@@ -170,40 +170,72 @@ async fn wait_for_next<T: MaybeSend + 'static, E: MaybeSend + 'static>(
     crate::host::call_async(&call, async move { advance(&shared).await }).await?
 }
 
+/// What a host is told when it makes `Stream:next` (once per stream type, when its first value reaches a script).
+const NEXT: crate::host::Call = crate::host::Call { module: None, name: "Stream:next", op: "Stream:next", hint: None };
+/// What a host is told when it makes a `Stream:items` iterator (each time a script asks for one).
+const ITEMS: crate::host::Call =
+    crate::host::Call { module: None, name: "Stream:items", op: "Stream:items", hint: None };
+
+impl<T: IntoLuaRet + MaybeSend + 'static, E: LuaError + MaybeSend> Stream<T, E> {
+    /// `next` as an [`AsyncFn`](crate::AsyncFn): the stream (`self`) first, its read through the host.
+    fn next_fn() -> crate::AsyncFn {
+        Box::new(|lua: Lua, mut args: MultiValue| -> crate::AsyncReturn {
+            Box::pin(async move {
+                let this = crate::runtime::this::<Self>(&lua, args.pop_front(), NEXT.name)?;
+                let op = this.op;
+                let shared = this.shared.clone();
+                drop(this);
+                // Hold the state weakly across the wait: a pending `next` must not keep a dropped engine alive.
+                let weak = lua.weak();
+                drop(lua);
+                let item = wait_for_next(op, NEXT.name, shared).await?;
+                let lua = weak.upgrade();
+                Ok(match item {
+                    Some(Ok(item)) => MultiValue::from_vec(vec![item.into_lua_ret(&lua, op)?, Value::Nil]),
+                    Some(Err(error)) => MultiValue::from_vec(vec![Value::Nil, error.into_lua_ret(&lua, op)?]),
+                    None => MultiValue::from_vec(vec![Value::Nil, Value::Nil]),
+                })
+            })
+        })
+    }
+
+    /// An `items` iterator as an [`AsyncFn`](crate::AsyncFn): each call reads the next item through the host.
+    fn items_fn(op: &'static str, shared: Arc<Shared<T, E>>) -> crate::AsyncFn {
+        Box::new(move |lua: Lua, _args: MultiValue| -> crate::AsyncReturn {
+            let shared = shared.clone();
+            Box::pin(async move {
+                let weak = lua.weak();
+                drop(lua);
+                let item = wait_for_next(op, ITEMS.name, shared).await?;
+                let lua = weak.upgrade();
+                let value = match item {
+                    Some(Ok(item)) => item.into_lua_ret(&lua, op)?,
+                    Some(Err(error)) => return Err(raised(&error, op)),
+                    None => Value::Nil,
+                };
+                Ok(MultiValue::from_vec(vec![value]))
+            })
+        })
+    }
+}
+
+/// `next` and `items` are made by the host ([`Host::async_function`](crate::Host::async_function)), as every other
+/// async function and method is, never by mlua's `add_async_method` or `create_async_function`: so the host decides
+/// how a read waits (a scheduler's leaf; a cancelled task dropping its read at once), and a script that shadowed
+/// `coroutine` before its first stream cannot break them. `next` goes into an `__index` table, which mlua fills with
+/// the synchronous methods when it makes the metatable.
 impl<T: IntoLuaRet + MaybeSend + 'static, E: LuaError + MaybeSend> UserData for Stream<T, E> {
-    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_async_method("next", |lua, this: UserDataRef<Self>, ()| async move {
-            let op = this.op;
-            let shared = this.shared.clone();
-            drop(this);
-            // Hold the state weakly across the wait: a pending `next` must not keep a dropped engine alive.
-            let weak = lua.weak();
-            drop(lua);
-            let item = wait_for_next(op, "Stream:next", shared).await?;
-            let lua = weak.upgrade();
-            Ok(match item {
-                Some(Ok(item)) => MultiValue::from_vec(vec![item.into_lua_ret(&lua, op)?, Value::Nil]),
-                Some(Err(error)) => MultiValue::from_vec(vec![Value::Nil, error.into_lua_ret(&lua, op)?]),
-                None => MultiValue::from_vec(vec![Value::Nil, Value::Nil]),
-            })
+    fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
+        fields.add_meta_field_with("__index", |lua: &Lua| {
+            let index = lua.create_table()?;
+            index.raw_set("next", crate::host::async_function(lua, &NEXT, Self::next_fn())?)?;
+            Ok(index)
         });
+    }
+
+    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
         methods.add_method("items", |lua, this, ()| {
-            let shared = this.shared.clone();
-            let op = this.op;
-            lua.create_async_function(move |lua, ()| {
-                let shared = shared.clone();
-                async move {
-                    let weak = lua.weak();
-                    drop(lua);
-                    let item = wait_for_next(op, "Stream:items", shared).await?;
-                    let lua = weak.upgrade();
-                    match item {
-                        Some(Ok(item)) => item.into_lua_ret(&lua, op),
-                        Some(Err(error)) => Err(raised(&error, op)),
-                        None => Ok(Value::Nil),
-                    }
-                }
-            })
+            crate::host::async_function(lua, &ITEMS, Self::items_fn(this.op, this.shared.clone()))
         });
         methods.add_method("close", |_, this, ()| {
             this.shared.close();
