@@ -153,21 +153,22 @@ pub fn call_info(module: Option<&str>, name: &str, op: &str, hint: Option<&str>)
     quote! { &::mlua_ir::Call { module: #module, name: #name, op: #op, hint: #hint } }
 }
 
-/// A free function (or a static) as `lua.create_function(...)` / `create_async_function(...)`.
+/// A free function (or a static) as `lua.create_function(...)`, or, async, as the host makes it
+/// (`Host::async_function`, which defaults to mlua's `create_async_function`).
 pub fn lua_function(call: &TokenStream, call_info: &TokenStream, sig: &Sig, op: &str) -> TokenStream {
     if sig.is_async {
         let (read, args) = read_args(sig, op, &quote!(&__lua));
-        quote! {
-            lua.create_async_function(|__lua: ::mlua_ir::__private::mlua::Lua, __args: ::mlua_ir::__private::mlua::MultiValue| async move {
-                #read
-                let __fut = #call(#(#args),*);
-                let __weak = __lua.weak();
-                ::core::mem::drop(__lua);
-                let __ret = ::mlua_ir::__private::call_async(#call_info, __fut).await?;
-                let __lua = __weak.upgrade();
-                ::mlua_ir::IntoReturn::into_return(__ret, &__lua, #op)
-            })?
-        }
+        let body = quote! {
+            #read
+            let __fut = #call(#(#args),*);
+            let __weak = __lua.weak();
+            ::core::mem::drop(__lua);
+            let __ret = ::mlua_ir::__private::call_async(#call_info, __fut).await?;
+            let __lua = __weak.upgrade();
+            ::mlua_ir::IntoReturn::into_return(__ret, &__lua, #op)
+        };
+        let made = async_fn(None, &body);
+        quote! { ::mlua_ir::__private::async_function(lua, #call_info, #made)? }
     } else {
         let (read, args) = read_args(sig, op, &quote!(__lua));
         quote! {
@@ -178,6 +179,22 @@ pub fn lua_function(call: &TokenStream, call_info: &TokenStream, sig: &Sig, op: 
                 })
             })?
         }
+    }
+}
+
+/// An `AsyncFn` (a boxed closure of the state and the arguments) running `body` in an async block; a method's
+/// `self` is taken from the arguments first, by `this` (`let this = ...;`).
+pub fn async_fn(this: Option<&TokenStream>, body: &TokenStream) -> TokenStream {
+    let args = if this.is_some() { quote!(mut __args) } else { quote!(__args) };
+    quote! {
+        ::std::boxed::Box::new(
+            |__lua: ::mlua_ir::__private::mlua::Lua, #args: ::mlua_ir::__private::mlua::MultiValue| -> ::mlua_ir::AsyncReturn {
+                ::std::boxed::Box::pin(async move {
+                    #this
+                    #body
+                })
+            },
+        )
     }
 }
 

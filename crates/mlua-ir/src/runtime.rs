@@ -70,6 +70,20 @@ pub fn arg<T: FromLuaArg>(lua: &Lua, value: Option<Value>, op: &str, index: usiz
         .map_err(|reason| mlua::Error::runtime(format!("{op}: argument #{index} '{name}': {reason}")))
 }
 
+/// An async method's `self`, the first argument: refused as mlua refuses a synchronous method's
+/// (`bad argument `self` to `Type.method``), when it is missing or not a `T`.
+#[doc(hidden)]
+// mlua's error holds its cause in an `Arc` whether or not the error is `Send` (it is without mlua's `send`).
+#[allow(clippy::arc_with_non_send_sync)]
+pub fn this<T: 'static>(lua: &Lua, value: Option<Value>, method: &str) -> mlua::Result<mlua::UserDataRef<T>> {
+    mlua::FromLua::from_lua(value.unwrap_or(Value::Nil), lua).map_err(|cause| mlua::Error::BadArgument {
+        to: Some(method.to_owned()),
+        pos: 1,
+        name: Some("self".to_owned()),
+        cause: std::sync::Arc::new(cause),
+    })
+}
+
 /// Refuses arguments past the last parameter (Lua would drop them silently).
 pub fn no_more_args(mut rest: impl Iterator<Item = Value>, op: &str, taken: usize) -> mlua::Result<()> {
     match rest.next() {

@@ -33,7 +33,7 @@ pub use callback::{Callback, name_params};
 pub use convert::{FromLuaArg, IntoLuaRet, SerdeShape, expected, from_serde, to_serde};
 pub use error::{Caught, LuaError, Raise, Raised, common_fields, error_value};
 pub use foreign::Foreign;
-pub use host::{Body, Call, Erased, Host, set_host};
+pub use host::{AsyncFn, AsyncReturn, Body, Call, Erased, Host, set_host};
 pub use null::Null;
 pub use object::ObjectDef;
 pub use registry::{Definition, Registry};
@@ -61,7 +61,8 @@ impl<T> MaybeSend for T {}
 
 #[doc(hidden)]
 pub mod __private {
-    pub use crate::host::{call_async, call_sync};
+    pub use crate::host::{async_function, call_async, call_sync};
+    pub use crate::runtime::this;
     pub use inventory;
     pub use mlua;
     pub use serde_json;

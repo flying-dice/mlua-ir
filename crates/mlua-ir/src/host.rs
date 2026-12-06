@@ -3,13 +3,28 @@
 //! Without a host a call is a plain mlua call. A host, set once with [`set_host`], is asked about each call
 //! ([`Call`]): to open a tracing span around a synchronous one ([`Host::enter`]) and to run the body of an async
 //! one under its own rules ([`Host::wrap`]: a scheduler's turn, a timeout, a span). It sees functions, statics and
-//! userdata methods alike.
+//! userdata methods alike. It also builds the Lua function of every async function, static and method
+//! ([`Host::async_function`]), because how that function is made depends on the host's Lua state.
 //!
 //! A function or method can hand the host an opaque hint with `#[host("...")]`; mlua-ir never reads it.
+//!
+//! # Why the host builds async functions
+//!
+//! mlua (0.12.2 and 0.12.3) makes an async function's Lua wrapper by reading `coroutine.yield` from the globals at
+//! the moment it is made (`RawLua::create_async_callback`: `lua.globals().get("coroutine").get("yield")`), and keeps
+//! that function. A module's async functions are made when it is installed; a userdata type's async methods when
+//! its first value reaches a script. So a script that shadows `coroutine` first (`coroutine = {}`, or a `yield` of
+//! its own) breaks them ("error converting Lua nil to function") or takes them over. A host whose scripts can touch
+//! their globals keeps a copy of the built-ins as they were before any script ran, and makes the function with that
+//! copy as the globals, putting the script's back afterwards (see [`Host::async_function`]). That mlua reads the
+//! live globals is mlua's behaviour, worth reporting upstream: it could keep `coroutine.yield` from when the state
+//! was made.
 
 use std::any::Any;
 use std::future::Future;
 use std::sync::OnceLock;
+
+use mlua::{Function, Lua, MultiValue};
 
 use crate::MaybeSend;
 
@@ -38,7 +53,21 @@ pub type Body = futures::future::BoxFuture<'static, mlua::Result<Erased>>;
 #[cfg(not(feature = "send"))]
 pub type Body = futures::future::LocalBoxFuture<'static, mlua::Result<Erased>>;
 
-/// The embedding program's say in every call. Both methods default to doing nothing.
+/// What an async function gives mlua for each call: the future of its results.
+#[cfg(feature = "send")]
+pub type AsyncReturn = futures::future::BoxFuture<'static, mlua::Result<MultiValue>>;
+#[cfg(not(feature = "send"))]
+pub type AsyncReturn = futures::future::LocalBoxFuture<'static, mlua::Result<MultiValue>>;
+
+/// An async function, static or method as mlua-ir wrote it, before it is a Lua function: given the state and the
+/// script's arguments (a method's `self` first), it reads them, runs the body through [`Host::wrap`] and returns
+/// the results. Callable as an mlua async function: `lua.create_async_function(f)`.
+#[cfg(feature = "send")]
+pub type AsyncFn = Box<dyn Fn(Lua, MultiValue) -> AsyncReturn + Send + 'static>;
+#[cfg(not(feature = "send"))]
+pub type AsyncFn = Box<dyn Fn(Lua, MultiValue) -> AsyncReturn + 'static>;
+
+/// The embedding program's say in every call. Every method defaults to what mlua alone would do.
 pub trait Host: Send + Sync + 'static {
     /// A synchronous call begins. What is returned is dropped when the call ends: hold a span's guard in it.
     fn enter(&self, _call: &Call) -> Option<Box<dyn Any>> {
@@ -50,6 +79,33 @@ pub trait Host: Send + Sync + 'static {
     fn wrap(&self, _call: &Call, body: Body) -> Body {
         body
     }
+
+    /// Makes the Lua function of an async function, static or method (`call` says which: a method's `name` is
+    /// `Type.method` and it is called with its `self` first). Called when a module is installed, for its functions
+    /// and statics, and when a userdata type's first value reaches a script, for its async methods.
+    ///
+    /// The default is `lua.create_async_function(f)`. mlua (0.12.2, 0.12.3) makes that wrapper with the
+    /// `coroutine.yield` it reads from the globals as they are then, and keeps it: a script that shadowed
+    /// `coroutine` first (`coroutine = {}`) breaks the function ("error converting Lua nil to function") or takes
+    /// it over. A host whose scripts can change their globals makes it against the built-ins as they were before
+    /// any script ran:
+    ///
+    /// ```ignore
+    /// fn async_function(&self, lua: &Lua, _call: &Call, f: AsyncFn) -> mlua::Result<Function> {
+    ///     let built_ins = lua.app_data_ref::<BuiltIns>().map(|b| b.0.clone()); // a copy kept at start-up
+    ///     let Some(built_ins) = built_ins else { return lua.create_async_function(f) };
+    ///     let script = lua.globals();
+    ///     lua.set_globals(built_ins)?;
+    ///     let made = lua.create_async_function(f);
+    ///     lua.set_globals(script)?;
+    ///     made
+    /// }
+    /// ```
+    ///
+    /// It may also wrap `f` (a leaf rule, a scheduler's own yield) before it makes the function.
+    fn async_function(&self, lua: &Lua, _call: &Call, f: AsyncFn) -> mlua::Result<Function> {
+        lua.create_async_function(f)
+    }
 }
 
 static HOST: OnceLock<Box<dyn Host>> = OnceLock::new();
@@ -57,6 +113,16 @@ static HOST: OnceLock<Box<dyn Host>> = OnceLock::new();
 /// Sets the host, once for the process. `false` when one was already set.
 pub fn set_host(host: impl Host) -> bool {
     HOST.set(Box::new(host)).is_ok()
+}
+
+/// Makes an async function's Lua function: by the host when there is one ([`Host::async_function`]), by mlua
+/// otherwise.
+#[doc(hidden)]
+pub fn async_function(lua: &Lua, call: &Call, f: AsyncFn) -> mlua::Result<Function> {
+    match HOST.get() {
+        Some(host) => host.async_function(lua, call, f),
+        None => lua.create_async_function(f),
+    }
 }
 
 #[doc(hidden)]

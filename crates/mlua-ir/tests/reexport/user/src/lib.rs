@@ -89,6 +89,11 @@ pub mod api {
             self.n += 1;
             self.n
         }
+
+        /// The count, from an async method (made by the host, through the re-export).
+        pub async fn n_later(&self) -> i64 {
+            self.n
+        }
     }
 
     /// The null value.
@@ -118,6 +123,11 @@ pub mod api {
         Err(UserError::Asked { what })
     }
 
+    /// `n` plus one, from an async function (made by the host, through the re-export).
+    pub async fn plus_one(n: i64) -> i64 {
+        n + 1
+    }
+
     /// The value it is given.
     pub fn echo(lua: &mlua::Lua, value: mlua_ir::Live<Anything>) -> mlua::Result<mlua_ir::Live<Anything>> {
         let _ = lua;
@@ -143,6 +153,7 @@ mod tests {
             assert(err.kind == "asked" and err.what == "now")
             local c = user.Counter.new()
             assert(c:bump() == 1 and c.n == 1)
+            assert(user.plus_one(1) == 2 and c:n_later() == 1)
             assert(user.echo(user.null) == user.null)
             "#,
         )
@@ -150,7 +161,7 @@ mod tests {
         .unwrap();
         let ir = super::mlua_ir::schema("test");
         let module = ir.modules.iter().find(|m| m.name == "test:user").unwrap();
-        assert_eq!(module.functions.len(), 5);
+        assert_eq!(module.functions.len(), 6);
         assert_eq!(module.constants.len(), 1);
         assert_eq!(module.objects.len(), 1);
     }

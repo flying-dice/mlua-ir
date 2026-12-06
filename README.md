@@ -75,6 +75,14 @@ A host program (one with its own `require`, scheduler and tracing) takes part wi
 - `mlua_ir::modules()` lists every linked module (name, kind, `install`), so the host puts them into its own `require`.
 - `mlua_ir::set_host(host)` is told of every call: `Host::enter` opens a span around a sync call, `Host::wrap` runs
   an async body under the host's rules. `#[host("hint")]` on a function or method passes the host an opaque word.
+- The host also makes the Lua function of every async function, static and method:
+  `Host::async_function(&self, lua: &Lua, call: &Call, f: AsyncFn) -> mlua::Result<Function>`, called when a module
+  is installed and when a userdata type's first value reaches a script. The default is mlua's
+  `lua.create_async_function(f)`. mlua makes that wrapper with the `coroutine.yield` it finds in the globals at
+  that moment, so a script that ran `coroutine = {}` first breaks the function ("error converting Lua nil to
+  function"). A host whose scripts can change their globals keeps a copy of the built-ins from before any script ran
+  and makes the function with that copy as the globals (`demo/tests/async_host.rs` does). Reading the live globals
+  is mlua's behaviour (0.12.2 and 0.12.3), worth reporting upstream.
 - A function may take `lua: &Lua` (async: `lua: Lua`) first; the script does not pass it and the IR leaves it out.
 
 ## The proof

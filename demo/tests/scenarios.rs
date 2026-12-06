@@ -103,6 +103,7 @@ fn what_the_declarations_refuse_is_refused_at_run_time() {
         (r#"require("vnd:docker_models").line({ State = "sleeping" })"#, "State: expected one of \"\", \"created\", \"running\""),
         (r#"require("std:math2").TAU = 3"#, "readonly"),
         (r#"require("std:collections").Counter.new().increment()"#, "bad argument `self` to `Counter.increment`"),
+        (r#"require("std:task").Clock.new().wait(1)"#, "bad argument `self` to `Clock.wait`"),
         (r#"require("std:blob").to_hex(1)"#, "std:blob.to_hex: argument #1 'data': expected a string or a buffer, got 1"),
         (r#"require("std:blob").length("abc")"#, "std:blob.length: argument #1 'data': expected a buffer, got \"abc\""),
         (r#"require("nope:module")"#, "no module named \"nope:module\""),
