@@ -158,6 +158,7 @@ pub fn call_info(module: Option<&str>, name: &str, op: &str, hint: Option<&str>)
 /// A free function (or a static) as a function that raises what it refuses (`mlua_ir::__private::function`), or,
 /// async, as the host makes it (`Host::async_function`, which defaults to mlua's `create_async_function`).
 pub fn lua_function(call: &TokenStream, call_info: &TokenStream, sig: &Sig, op: &str, name: &str) -> TokenStream {
+    let results = results(sig);
     if sig.is_async {
         let (read, args) = read_args(sig, name, &quote!(&__lua), 1);
         let body = quote! {
@@ -170,11 +171,11 @@ pub fn lua_function(call: &TokenStream, call_info: &TokenStream, sig: &Sig, op: 
             ::mlua_ir::IntoReturn::into_return(__ret, &__lua, #op)
         };
         let made = async_fn(None, &body);
-        quote! { ::mlua_ir::__private::async_function(lua, #call_info, #made)? }
+        quote! { ::mlua_ir::__private::async_function(lua, #call_info, #results, #made)? }
     } else {
         let (read, args) = read_args(sig, name, &quote!(__lua), 1);
         quote! {
-            ::mlua_ir::__private::function(lua, |__lua: &::mlua_ir::__private::mlua::Lua, __args: ::mlua_ir::__private::mlua::MultiValue| {
+            ::mlua_ir::__private::function(lua, #results, |__lua: &::mlua_ir::__private::mlua::Lua, __args: ::mlua_ir::__private::mlua::MultiValue| {
                 #read
                 ::mlua_ir::__private::call_sync(#call_info, || {
                     ::mlua_ir::IntoReturn::into_return(#call(#(#args),*), __lua, #op)
@@ -182,6 +183,13 @@ pub fn lua_function(call: &TokenStream, call_info: &TokenStream, sig: &Sig, op: 
             })?
         }
     }
+}
+
+/// How many values the function gives a script (`IntoReturn::RESULTS` of its return type): its wrapper returns
+/// exactly these.
+pub fn results(sig: &Sig) -> TokenStream {
+    let ret = &sig.ret;
+    quote! { <#ret as ::mlua_ir::IntoReturn>::RESULTS }
 }
 
 /// An `AsyncFn` (a boxed closure of the state and the arguments) running `body` in an async block; a method's

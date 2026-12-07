@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use mlua::{Lua, Table, Value};
+use mlua::{AnyUserData, Either, Lua, Table, Value};
 
 use crate::convert::FromLuaArg;
 use crate::ir::{Ir, Module, ModuleKind, Param};
@@ -54,11 +54,12 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
             }
         }
     }
-    let require = lua.create_function(move |_, name: String| {
-        required
-            .get(name.as_str())
-            .cloned()
-            .ok_or_else(|| mlua::Error::runtime(format!("no module named \"{name}\"")))
+    // raises a name it does not know as a string, as every function mlua-ir makes raises what it refuses
+    let require = crate::raise::function(lua, 1, move |lua, args: mlua::MultiValue| {
+        let name: String = arg(lua, args.into_iter().next(), "require", 1)?;
+        let module = required.get(name.as_str()).cloned();
+        let module = module.ok_or_else(|| crate::raise::refuse(format!("no module named \"{name}\"")))?;
+        Ok(mlua::MultiValue::from_vec(vec![Value::Table(module)]))
     })?;
     globals.raw_set("require", require)?;
     Ok(())
@@ -84,7 +85,8 @@ pub fn arg<T: FromLuaArg>(lua: &Lua, value: Option<Value>, function: &str, index
 }
 
 /// The `self` of a method, the first argument: refused as Luau words it (`invalid argument #1 to 'add' (Counter
-/// expected, got nil)`) when it is missing or not a `T`. A `T` that is borrowed elsewhere is mlua's error.
+/// expected, got nil)`) when it is missing or not a `T`, and when another call is using it (`invalid argument #1 to
+/// 'add' (Counter is already in use)`). For an async method, which holds `self` while it waits.
 #[doc(hidden)]
 pub fn this<T: 'static>(
     lua: &Lua,
@@ -92,32 +94,95 @@ pub fn this<T: 'static>(
     function: &str,
     type_name: &str,
 ) -> mlua::Result<mlua::UserDataRef<T>> {
-    self_arg(&value, function, type_name, |ud| ud.is::<T>())?;
-    mlua::FromLua::from_lua(value.unwrap_or(Value::Nil), lua)
-}
-
-/// [`this`] for a method that takes `&mut self`.
-#[doc(hidden)]
-pub fn this_mut<T: 'static>(
-    lua: &Lua,
-    value: Option<Value>,
-    function: &str,
-    type_name: &str,
-) -> mlua::Result<mlua::UserDataRefMut<T>> {
-    self_arg(&value, function, type_name, |ud| ud.is::<T>())?;
-    mlua::FromLua::from_lua(value.unwrap_or(Value::Nil), lua)
-}
-
-fn self_arg(
-    value: &Option<Value>,
-    function: &str,
-    type_name: &str,
-    is_it: impl Fn(&mlua::AnyUserData) -> bool,
-) -> mlua::Result<()> {
     match value {
-        Some(Value::UserData(ud)) if is_it(ud) => Ok(()),
-        Some(other) => Err(refused(function, 1, &crate::convert::expected(type_name, other), false)),
+        Some(Value::UserData(userdata)) if userdata.is::<T>() => {
+            mlua::FromLua::from_lua(Value::UserData(userdata), lua).map_err(|e| in_use(e, function, type_name))
+        }
+        Some(other) => Err(not_userdata(&other, false, function, type_name)),
         None => Err(refused(function, 1, &format!("{type_name} expected, got nil"), true)),
+    }
+}
+
+/// The `self` of a synchronous method as mlua reads it: borrowed straight from the stack when it is a `T` that no
+/// other call holds (the common case, and what mlua's own methods do), and as the value it is otherwise.
+#[doc(hidden)]
+pub type ThisRef<T> = Either<mlua::UserDataRef<T>, Value>;
+
+/// [`ThisRef`] for a method that takes `&mut self`.
+#[doc(hidden)]
+pub type ThisMut<T> = Either<mlua::UserDataRefMut<T>, Value>;
+
+/// Runs a synchronous method's body with `self` borrowed. A `self` mlua could not borrow straight away is borrowed
+/// in place (a userdata a host made inside `Lua::scope`), or refused as Luau words a refused argument: missing
+/// (`missing argument #1 to 'add' (Counter expected)`; a `nil` with nothing after it reads the same, as mlua
+/// cannot tell the two apart), of another type (`invalid argument #1 to 'add' (Counter expected, got Bag)`), or in
+/// use by another call (`invalid argument #1 to 'add' (Counter is already in use)`). `nothing_follows` says no
+/// argument came after it.
+#[doc(hidden)]
+pub fn with_this<T: 'static, R>(
+    this: ThisRef<T>,
+    nothing_follows: bool,
+    function: &str,
+    type_name: &str,
+    body: impl FnOnce(&T) -> mlua::Result<R>,
+) -> mlua::Result<R> {
+    match this {
+        Either::Left(this) => body(&this),
+        Either::Right(Value::UserData(this)) => {
+            this.borrow_scoped::<T, _>(body).map_err(|e| not_this(e, &this, function, type_name))?
+        }
+        Either::Right(other) => Err(not_userdata(&other, nothing_follows, function, type_name)),
+    }
+}
+
+/// [`with_this`] for a method that takes `&mut self`.
+#[doc(hidden)]
+pub fn with_this_mut<T: 'static, R>(
+    this: ThisMut<T>,
+    nothing_follows: bool,
+    function: &str,
+    type_name: &str,
+    body: impl FnOnce(&mut T) -> mlua::Result<R>,
+) -> mlua::Result<R> {
+    match this {
+        Either::Left(mut this) => body(&mut this),
+        Either::Right(Value::UserData(this)) => {
+            this.borrow_mut_scoped::<T, _>(body).map_err(|e| not_this(e, &this, function, type_name))?
+        }
+        Either::Right(other) => Err(not_userdata(&other, nothing_follows, function, type_name)),
+    }
+}
+
+/// A `self` that is not a userdata at all.
+fn not_userdata(value: &Value, nothing_follows: bool, function: &str, type_name: &str) -> mlua::Error {
+    if value.is_nil() && nothing_follows {
+        refused(function, 1, &format!("{type_name} expected, got nil"), true)
+    } else {
+        refused(function, 1, &crate::convert::expected(type_name, value), false)
+    }
+}
+
+/// Why a userdata could not be borrowed as `self`, as Luau words a refused argument: it is another type (or one a
+/// scope has ended), or another call is using it. Any other error as it is.
+fn not_this(error: mlua::Error, this: &AnyUserData, function: &str, type_name: &str) -> mlua::Error {
+    match error {
+        mlua::Error::UserDataTypeMismatch | mlua::Error::UserDataDestructed => {
+            refused(function, 1, &crate::convert::expected(type_name, &Value::UserData(this.clone())), false)
+        }
+        other => in_use(other, function, type_name),
+    }
+}
+
+/// A `self` that could not be borrowed because another call is using it, as Luau words a refused argument; any
+/// other error as it is.
+fn in_use(error: mlua::Error, function: &str, type_name: &str) -> mlua::Error {
+    match error {
+        mlua::Error::UserDataBorrowError | mlua::Error::UserDataBorrowMutError => {
+            refused(function, 1, &format!("{type_name} is already in use"), false)
+        }
+        // Unreachable: a userdata checked to be a `T` (or refused by `not_this` when it is not, or is destroyed) fails
+        // to borrow only because another call holds it.
+        other => other,
     }
 }
 

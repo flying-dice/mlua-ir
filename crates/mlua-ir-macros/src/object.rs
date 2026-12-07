@@ -43,7 +43,7 @@ pub fn expand(args: TokenStream, mut block: ItemImpl) -> syn::Result<TokenStream
     let mut fields_ir = Vec::new();
     let mut fields_install = Vec::new();
     let mut methods_ir = Vec::new();
-        let mut to_string_install = Vec::new();
+    let mut to_string_install = Vec::new();
     let mut methods_install = Vec::new();
     let mut statics_ir = Vec::new();
     let mut statics_install = Vec::new();
@@ -101,6 +101,7 @@ pub fn expand(args: TokenStream, mut block: ItemImpl) -> syn::Result<TokenStream
                 // Every method is made into the methods' `__index` table, which mlua fills with the fields' getters:
                 // an async one by the host (`Host::async_function`), a synchronous one as a function that raises what
                 // it refuses (`mlua_ir::__private::function`).
+                let results = function::results(&sig);
                 methods_install.push(if sig.is_async {
                     if mutable {
                         return Err(syn::Error::new_spanned(&f.sig, "an async method takes `&self`"));
@@ -119,25 +120,31 @@ pub fn expand(args: TokenStream, mut block: ItemImpl) -> syn::Result<TokenStream
                     };
                     let made = function::async_fn(Some(&before), &body);
                     quote! {
-                        __index.raw_set(#name, ::mlua_ir::__private::async_function(lua, #info, #made)?)?;
+                        __index.raw_set(#name, ::mlua_ir::__private::async_function(lua, #info, #results, #made)?)?;
                     }
                 } else {
+                    // `self` is borrowed for the body alone, the way mlua's own methods borrow it, so a userdata a
+                    // host made inside `Lua::scope` is a `self` too.
                     let (read, args) = function::read_args(&sig, &name, &quote!(__lua), 2);
-                    let (take, binding) = if mutable {
-                        (quote!(this_mut), quote!(let mut this))
+                    let (with, this, held) = if mutable {
+                        (quote!(with_this_mut), quote!(this: &mut Self), quote!(ThisMut))
                     } else {
-                        (quote!(this), quote!(let this))
+                        (quote!(with_this), quote!(this: &Self), quote!(ThisRef))
                     };
                     quote! {
                         __index.raw_set(
                             #name,
                             ::mlua_ir::__private::function(
                                 lua,
-                                |__lua: &::mlua_ir::__private::mlua::Lua, mut __args: ::mlua_ir::__private::mlua::MultiValue| {
-                                    #binding = ::mlua_ir::__private::#take::<Self>(__lua, __args.pop_front(), #name, #short)?;
-                                    #read
-                                    ::mlua_ir::__private::call_sync(#info, || {
-                                        ::mlua_ir::IntoReturn::into_return(this.#ident(#(#args),*), __lua, #op)
+                                #results,
+                                |__lua: &::mlua_ir::__private::mlua::Lua,
+                                 (__this, __args): (::mlua_ir::__private::#held<Self>, ::mlua_ir::__private::mlua::MultiValue)| {
+                                    let __nothing_follows = __args.is_empty();
+                                    ::mlua_ir::__private::#with::<Self, _>(__this, __nothing_follows, #name, #short, |#this| {
+                                        #read
+                                        ::mlua_ir::__private::call_sync(#info, || {
+                                            ::mlua_ir::IntoReturn::into_return(this.#ident(#(#args),*), __lua, #op)
+                                        })
                                     })
                                 },
                             )?,

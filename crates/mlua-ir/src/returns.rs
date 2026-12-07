@@ -17,6 +17,10 @@ use crate::registry::Registry;
 use crate::shape::Shape;
 
 pub trait IntoReturn {
+    /// How many values a script gets back when the call succeeds: always the same for a type, so the function that
+    /// raises what a call reports ([`crate::raise`]) returns exactly these and adds no call of its own.
+    const RESULTS: usize;
+
     fn returns(reg: &mut Registry) -> Returns;
 
     /// What the call raises when it fails expectedly.
@@ -28,6 +32,7 @@ pub trait IntoReturn {
 }
 
 impl IntoReturn for () {
+    const RESULTS: usize = 0;
     fn returns(_: &mut Registry) -> Returns {
         Returns::None
     }
@@ -37,6 +42,7 @@ impl IntoReturn for () {
 }
 
 impl<T: Shape + IntoLuaRet> IntoReturn for T {
+    const RESULTS: usize = 1;
     fn returns(reg: &mut Registry) -> Returns {
         Returns::One { ty: T::shape(reg) }
     }
@@ -46,8 +52,9 @@ impl<T: Shape + IntoLuaRet> IntoReturn for T {
 }
 
 macro_rules! tuple_return {
-    ($($t:ident),+) => {
+    ($n:literal, $($t:ident),+) => {
         impl<$($t: Shape + IntoLuaRet),+> IntoReturn for ($($t,)+) {
+            const RESULTS: usize = $n;
             fn returns(reg: &mut Registry) -> Returns {
                 Returns::Many { tys: vec![$($t::shape(reg)),+] }
             }
@@ -59,10 +66,11 @@ macro_rules! tuple_return {
         }
     };
 }
-tuple_return!(A, B);
-tuple_return!(A, B, C);
+tuple_return!(2, A, B);
+tuple_return!(3, A, B, C);
 
 impl<T: Shape + IntoLuaRet, E: LuaError> IntoReturn for Result<T, E> {
+    const RESULTS: usize = 2;
     fn returns(reg: &mut Registry) -> Returns {
         Returns::Fallible { ok: T::shape(reg), err: E::shape(reg) }
     }
@@ -76,6 +84,7 @@ impl<T: Shape + IntoLuaRet, E: LuaError> IntoReturn for Result<T, E> {
 
 /// A call that succeeds with nothing to say returns `true` (so `assert(call())` reads naturally).
 impl<E: LuaError> IntoReturn for Result<(), E> {
+    const RESULTS: usize = 2;
     fn returns(reg: &mut Registry) -> Returns {
         Returns::Fallible { ok: Ty::Boolean, err: E::shape(reg) }
     }
@@ -88,6 +97,7 @@ impl<E: LuaError> IntoReturn for Result<(), E> {
 }
 
 impl<T: IntoReturn, E: LuaError> IntoReturn for Result<T, Raise<E>> {
+    const RESULTS: usize = T::RESULTS;
     fn returns(reg: &mut Registry) -> Returns {
         T::returns(reg)
     }
@@ -104,6 +114,7 @@ impl<T: IntoReturn, E: LuaError> IntoReturn for Result<T, Raise<E>> {
 
 /// An error from Lua itself (a callback that raised) passes through: it is raised again, unchanged.
 impl<T: IntoReturn> IntoReturn for Result<T, mlua::Error> {
+    const RESULTS: usize = T::RESULTS;
     fn returns(reg: &mut Registry) -> Returns {
         T::returns(reg)
     }

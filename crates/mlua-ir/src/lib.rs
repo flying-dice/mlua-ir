@@ -64,7 +64,7 @@ impl<T> MaybeSend for T {}
 pub mod __private {
     pub use crate::host::{async_function, call_async, call_sync};
     pub use crate::raise::function;
-    pub use crate::runtime::{this, this_mut};
+    pub use crate::runtime::{ThisMut, ThisRef, this, with_this, with_this_mut};
     pub use inventory;
     pub use mlua;
     pub use serde_json;

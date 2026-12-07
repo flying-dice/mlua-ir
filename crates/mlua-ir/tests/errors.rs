@@ -2,15 +2,20 @@
 //!
 //! - Wrong usage is raised as a plain string, worded the way Luau and Lute word theirs.
 //! - A failure a module chooses to raise (`Raise<E>`) is raised as the table a returned error is.
-//! - mlua's own words (`error converting Lua nil to function`, `bad argument`) never reach a script.
+//! - What a script's own callback raised passes on unchanged: the same string, the same table.
+//! - mlua's own error objects and words (`error converting Lua nil to function`, `bad argument`, `runtime error`,
+//!   `error mutably borrowing userdata`) never reach a script.
+//! - The wrapper that raises reads like a C function to a script.
 
 #[mlua_ir::module("@test/errors")]
 pub mod errors {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU32, Ordering};
 
-    use mlua_ir::{Caught, LuaError, Object, Raise, Raised, Stream, Variadic};
-    use serde::Serialize;
+    use std::collections::HashMap;
+
+    use mlua_ir::{Callback, Caught, LuaError, Object, Raise, Raised, Shape, Stream, Variadic};
+    use serde::{Deserialize, Serialize};
 
     /// Why a call failed.
     #[derive(Debug, Serialize, LuaError)]
@@ -69,6 +74,45 @@ pub mod errors {
         Stream::new(futures::stream::iter((0..=after).map(move |n| if n < after { Ok(n) } else { Err(Bad::Negative { n: -1 }) })))
     }
 
+    /// A stream that never gives an item: its read waits until it is dropped.
+    pub fn waiting() -> Stream<i64, Bad> {
+        Stream::new(futures::stream::pending())
+    }
+
+    /// What `f` gives for `n`; what it raises is raised again, unchanged.
+    pub fn apply(f: Callback<fn(i64) -> i64>, n: i64) -> Result<i64, mlua::Error> {
+        f.call(n)
+    }
+
+    /// A tally of named counts.
+    #[derive(Debug, Deserialize, Shape)]
+    pub struct Tally {
+        /// Counts by name.
+        pub counts: HashMap<String, u32>,
+        /// How many names at most.
+        pub size: u8,
+    }
+
+    /// `flag`, as given.
+    pub fn flag(flag: bool) -> bool {
+        flag
+    }
+
+    /// How many numbers there are.
+    pub fn count(numbers: Vec<u32>) -> u32 {
+        u32::try_from(numbers.len()).unwrap_or(u32::MAX)
+    }
+
+    /// How many names there are.
+    pub fn keys(names: HashMap<String, u32>) -> u32 {
+        u32::try_from(names.len()).unwrap_or(u32::MAX)
+    }
+
+    /// How many names the tally has.
+    pub fn names(tally: Tally) -> u32 {
+        u32::try_from(tally.counts.len()).unwrap_or(u32::MAX).min(u32::from(tally.size))
+    }
+
     /// A bag that counts what is put in it.
     #[derive(Clone, Default, Object)]
     pub struct Bag {
@@ -103,6 +147,16 @@ pub mod errors {
         pub async fn put_later(&self, n: u32) -> u32 {
             tokio::task::yield_now().await;
             self.put(n)
+        }
+
+        /// Runs `f` while the bag is held to be changed.
+        pub fn changing(&mut self, f: Callback<fn() -> ()>) -> Result<(), mlua::Error> {
+            f.call()
+        }
+
+        /// Runs `f` while the bag is held to be read.
+        pub fn reading(&self, f: Callback<fn() -> ()>) -> Result<(), mlua::Error> {
+            f.call()
         }
     }
 }
@@ -142,6 +196,13 @@ fn a_wrong_argument_is_a_plain_string_worded_as_luau_words_it() {
         assert(refused(errors.double, 1, 2) == "invalid argument #2 to 'double' (too many arguments: it takes 1)")
         -- a variadic parameter
         assert(refused(errors.join, ",", "a", 2) == "invalid argument #3 to 'join' (string expected, got number)")
+        -- a boolean, a list and a map
+        assert(refused(errors.flag, 1) == "invalid argument #1 to 'flag' (boolean expected, got number)")
+        assert(refused(errors.count, "1, 2") == "invalid argument #1 to 'count' (list expected, got string)")
+        assert(refused(errors.keys, true) == "invalid argument #1 to 'keys' (map expected, got boolean)")
+        assert(errors.flag(true) and errors.count({ 1, 2 }) == 2 and errors.keys({ a = 1 }) == 1)
+        -- a method called on another userdata
+        assert(refused(errors.Bag.new().put, errors.failing(1), 1) == "invalid argument #1 to 'put' (Bag expected, got " .. typeof(errors.failing(1)) .. ")")
         assert(errors.join(",", "a", "b") == "a,b")
     "##);
 }
@@ -280,9 +341,18 @@ fn a_raised_error_is_the_table_a_returned_error_is() {
 
         -- typed back by the module, from what `pcall` caught; not for anything else
         local typed = errors.error_of(raised)
-        assert(typed ~= nil and typed.kind == "negative" and typed == raised)
+        assert(typed ~= nil and typed.kind == "negative" and typed.n == -1 and tostring(typed) == tostring(raised))
         assert(errors.error_of(returned) ~= nil)
         assert(errors.error_of("plain") == nil and errors.error_of({ kind = "negative" }) == nil and errors.error_of(nil) == nil)
+
+        -- what comes back is what the table was made from: a script that changed it since changes nothing
+        raised.kind = "positive"
+        raised.n = nil
+        local again_typed = errors.error_of(raised)
+        assert(again_typed.kind == "negative" and again_typed.n == -1 and again_typed.message == "-1 is negative")
+        -- and a table a script made is never one, even with the real one's metatable and fields
+        local forged = setmetatable({ kind = "negative", n = -1, message = "-1 is negative", op = "@test/errors.raising" }, getmetatable(returned))
+        assert(errors.error_of(forged) == nil)
     "##);
 }
 
@@ -312,4 +382,219 @@ fn a_function_is_still_a_function_with_the_values_it_gave_before() {
         assert(bag:put(1) == 1 and bag:put(2) == 3 and bag.total == 3)
         assert(typeof(bag) == "test_errors_Bag")
     "##);
+}
+
+#[test]
+fn what_a_callback_raises_passes_on_unchanged() {
+    run(r##"
+        local errors = require("@test/errors")
+        -- a string, with the position the callback's own `error` gave it
+        local ok, err = pcall(errors.apply, function() error("boom") end, 1)
+        assert(not ok and err == "script:4: boom", err)
+        -- a string raised with no position stays so
+        local ok2, err2 = pcall(errors.apply, function(n) error("boom " .. n, 0) end, 2)
+        assert(not ok2 and err2 == "boom 2", err2)
+        -- the very table, not a copy and not its text
+        local raised = { code = 7 }
+        local ok3, err3 = pcall(errors.apply, function() error(raised) end, 1)
+        assert(not ok3 and err3 == raised)
+        -- a refusal of a call the callback made is that refusal, positioned at the callback's call
+        local ok4, err4 = pcall(errors.apply, function(n)
+            return errors.name_len(n)
+        end, 1)
+        assert(not ok4 and err4 == "script:15: invalid argument #1 to 'name_len' (string expected, got number)", err4)
+        -- a raised error of a call the callback made is that table
+        local ok5, err5 = pcall(errors.apply, function(n) return errors.raising(-n) end, 3)
+        assert(not ok5 and typeof(err5) == "table" and err5.kind == "negative" and err5.n == -3)
+        -- a value of the wrong kind returned, as Luau words a refused value
+        local ok6, err6 = pcall(errors.apply, function() return "x" end, 1)
+        assert(not ok6 and err6 == "invalid value returned by callback (whole number from -9223372036854775808 to 9223372036854775807 expected, got string)", err6)
+        -- something that is not a function at all
+        local ok7, err7 = pcall(errors.apply, 5, 1)
+        assert(not ok7 and err7 == "invalid argument #1 to 'apply' (function expected, got number)", err7)
+        -- and a callback that works gives its value
+        assert(errors.apply(function(n) return n * 3 end, 2) == 6)
+    "##);
+}
+
+#[test]
+fn a_self_another_call_is_using_is_refused_as_luau_words_it() {
+    run(r##"
+        local errors = require("@test/errors")
+        local bag = errors.Bag.new()
+        local function refused(f)
+            local ok, err = pcall(f)
+            assert(not ok and type(err) == "string", "a refusal is a string, got " .. typeof(err))
+            return err
+        end
+        assert(refused(function() bag:changing(function() bag:clear() end) end) == "script:9: invalid argument #1 to 'clear' (Bag is already in use)")
+        assert(refused(function() bag:changing(function() bag:put(1) end) end) == "script:10: invalid argument #1 to 'put' (Bag is already in use)")
+        assert(refused(function() bag:reading(function() bag:clear() end) end) == "script:11: invalid argument #1 to 'clear' (Bag is already in use)")
+        assert(refused(function() bag:changing(function() bag:put_later(1) end) end) == "script:12: invalid argument #1 to 'put_later' (Bag is already in use)")
+        -- reading while reading is fine, and the bag is free again afterwards
+        bag:reading(function() assert(bag:put(1) == 1) end)
+        assert(bag:clear() == 0)
+    "##);
+}
+
+#[test]
+fn a_stream_read_while_another_waits_is_refused_as_luau_words_it() {
+    run(r##"
+        local errors = require("@test/errors")
+        local stream = errors.waiting()
+        -- a read that waits, in a coroutine of the script's own
+        local reader = coroutine.create(function() return stream:next() end)
+        coroutine.resume(reader)
+        local ok, err = pcall(stream.next, stream)
+        assert(not ok and err == "invalid argument #1 to 'next' (Stream is already being read)", err)
+        local ok2, err2 = pcall(stream:items())
+        assert(not ok2 and err2 == "Stream is already being read", err2)
+        local ok3, err3 = pcall(function() stream:next() end)
+        assert(not ok3 and err3 == "script:11: invalid argument #1 to 'next' (Stream is already being read)", err3)
+    "##);
+}
+
+#[test]
+fn a_table_is_named_table_whatever_its_metatable_says() {
+    run(r##"
+        local errors = require("@test/errors")
+        local named = setmetatable({}, { __type = "Foo" })
+        local ok, err = pcall(errors.name_len, named)
+        assert(not ok and err == "invalid argument #1 to 'name_len' (string expected, got table)", err)
+        -- as Luau's own built-ins say
+        local ok2, err2 = pcall(string.rep, named, 1)
+        assert(not ok2 and err2 == "invalid argument #1 to 'rep' (string expected, got table)", err2)
+    "##);
+}
+
+#[test]
+fn a_table_field_is_refused_with_its_path() {
+    run(r##"
+        local errors = require("@test/errors")
+        local function refused(...)
+            local ok, err = pcall(errors.names, ...)
+            assert(not ok and type(err) == "string")
+            return err
+        end
+        assert(errors.names({ counts = { a = 1, b = 2 }, size = 5 }) == 2)
+        assert(refused({ counts = 3, size = 5 }) == "invalid argument #1 to 'names' (counts: map expected, got number)")
+        assert(refused({ counts = {}, size = "big" }) == "invalid argument #1 to 'names' (size: whole number from 0 to 255 expected, got string)")
+        assert(refused({ counts = {}, size = 300 }) == "invalid argument #1 to 'names' (size: whole number from 0 to 255 expected, got 300)")
+    "##);
+}
+
+#[test]
+fn the_wrapper_reads_like_a_c_function() {
+    run(r##"
+        local errors = require("@test/errors")
+        -- what `debug.info` says of a function: a C function's source
+        assert(debug.info(errors.double, "s") == "[C]")
+        assert(debug.info(errors.Bag.new().put, "s") == "[C]")
+        -- a level that lands on the wrapper adds no position, and names no chunk of mlua-ir's
+        local ok, err = pcall(function()
+            errors.apply(function() error("blame the caller", 4) end, 1)
+        end)
+        assert(not ok and err == "blame the caller", err)
+        -- a traceback taken inside a callback names no chunk of mlua-ir's
+        local trace
+        errors.apply(function(n)
+            trace = debug.traceback()
+            return n
+        end, 1)
+        assert(not string.find(trace, "mlua-ir", 1, true), trace)
+        for level = 1, 6 do
+            local source = debug.info(level, "s")
+            assert(source == nil or source == "script" or source == "[C]", tostring(source))
+        end
+    "##);
+}
+
+#[test]
+fn a_script_that_replaced_a_built_in_before_the_first_function_makes_install_fail() {
+    // With no host, mlua-ir raises and catches with the globals as they are when the first function is made. A
+    // script that ran first and replaced one would make every wrong call succeed silently: install fails instead.
+    for script in [
+        "error = function() end",
+        "error = print",
+        "error = nil",
+        "pcall = function(f, ...) return true end",
+        "pcall = print",
+    ] {
+        let lua = mlua::Lua::new();
+        lua.load(script).exec().expect("the script runs");
+        let name = if script.starts_with("error") { "error" } else { "pcall" };
+        match mlua_ir::install(&lua) {
+            Err(mlua::Error::RuntimeError(message)) => assert_eq!(
+                message,
+                format!(
+                    "mlua-ir needs the built-in `{name}`, and the global `{name}` is not it: a host gives the one it kept (`Host::built_in`)"
+                ),
+                "{script}"
+            ),
+            other => panic!("{script}: install must fail, got {:?}", other.err()),
+        }
+    }
+}
+
+#[test]
+fn a_scoped_userdata_is_a_self_too() {
+    let lua = mlua::Lua::new();
+    mlua_ir::install(&lua).expect("the modules install");
+    let mut bag = errors::Bag::default();
+    lua.scope(|scope| {
+        let scoped = scope.create_userdata_ref_mut(&mut bag)?;
+        lua.globals().set("scoped", scoped)?;
+        lua.load(
+            r#"
+            put = scoped.put
+            assert(scoped:put(2) == 2 and scoped:put(3) == 5)
+            assert(scoped:clear(1) == 1 and scoped.total == 1)
+            local ok, err = pcall(scoped.put, scoped, "x")
+            assert(not ok and err == "invalid argument #2 to 'put' (whole number from 0 to 4294967295 expected, got string)")
+            "#,
+        )
+        .set_name("=script")
+        .exec()
+    })
+    .expect("the scoped bag's methods work");
+    assert_eq!(bag.total(), 1);
+    // once the scope has ended, the userdata is not a bag any more
+    let (ok, err): (bool, String) = lua.load("return pcall(put, scoped, 1)").eval().expect("the script runs");
+    assert!(!ok);
+    assert_eq!(err, "invalid argument #1 to 'put' (Bag expected, got userdata)");
+}
+
+#[test]
+fn a_raised_error_given_to_another_state_is_made_again_there() {
+    use mlua_ir::{Caught, FromLuaArg, IntoLuaRet};
+    let first = mlua::Lua::new();
+    mlua_ir::install(&first).expect("the modules install");
+    let caught: mlua::Value = first
+        .load(r#"local ok, err = pcall(require("@test/errors").raising, -4) return err"#)
+        .eval()
+        .expect("the script runs");
+    let raised = Caught::from_lua_arg(caught, &first).expect("anything is caught").of::<errors::Bad>().expect("a Bad");
+    let second = mlua::Lua::new();
+    let value = raised.into_lua_ret(&second, "unused").expect("made again in the second state");
+    second.globals().set("err", value).expect("set");
+    let (kind, n, text): (String, i64, String) =
+        second.load("return err.kind, err.n, tostring(err)").eval().expect("the second state reads it");
+    assert_eq!((kind.as_str(), n, text.as_str()), ("negative", -4, "@test/errors.raising: negative: -4 is negative"));
+}
+
+#[test]
+fn a_nameless_c_function_standing_in_for_pcall_that_answers_no_status_is_an_error() {
+    // mlua's own `pcall` has no name, so a nameless C function passes for the built-in; one that answers no status
+    // makes a callback's call fail, never succeed
+    let lua = mlua::Lua::new();
+    let stand_in = lua.create_function(|_, _: mlua::MultiValue| Ok(5)).expect("a function");
+    lua.globals().set("real_pcall", lua.globals().get::<mlua::Function>("pcall").expect("pcall")).expect("set");
+    lua.globals().set("pcall", stand_in).expect("set");
+    mlua_ir::install(&lua).expect("the modules install");
+    let (ok, err): (bool, String) = lua
+        .load(r#"local ok, err = real_pcall(require("@test/errors").apply, function(n) return n end, 1) return ok, tostring(err)"#)
+        .eval()
+        .expect("the script runs");
+    assert!(!ok);
+    assert!(err.contains("`pcall` answered no status"), "{err}");
 }

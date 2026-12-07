@@ -67,7 +67,8 @@ pub fn expected_value(what: &str, value: &Value) -> String {
     format!("{what} expected, got {}", describe(value))
 }
 
-/// What `typeof(value)` says of a value in Luau: a table or userdata that names its type (`__type`) is that name.
+/// What `typeof(value)` says of a value in Luau: a userdata that names its type (`__type`) is that name. A table is
+/// `table` whatever its metatable says: Luau reads `__type` of a userdata only (`luaT_objtypename`).
 pub fn type_of(value: &Value) -> String {
     let named = |name: Option<String>, fallback: &str| name.unwrap_or_else(|| fallback.to_owned());
     match value {
@@ -79,9 +80,7 @@ pub fn type_of(value: &Value) -> String {
         Value::Thread(_) => "thread".to_owned(),
         Value::Buffer(_) => "buffer".to_owned(),
         Value::Vector(_) => "vector".to_owned(),
-        Value::Table(table) => {
-            named(table.metatable().and_then(|meta| meta.raw_get::<Option<String>>("__type").ok().flatten()), "table")
-        }
+        Value::Table(_) => "table".to_owned(),
         Value::UserData(ud) => {
             named(ud.metatable().ok().and_then(|meta| meta.get::<Option<String>>("__type").ok().flatten()), "userdata")
         }
@@ -347,5 +346,33 @@ impl<K: FromLuaArg + Ord, V: FromLuaArg> FromLuaArg for BTreeMap<K, V> {
 impl<K: IntoLuaRet, V: IntoLuaRet> IntoLuaRet for BTreeMap<K, V> {
     fn into_lua_ret(self, lua: &Lua, op: &'static str) -> mlua::Result<Value> {
         map_value(self, lua, op)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_value_is_named_as_typeof_names_it() {
+        let lua = Lua::new();
+        let named = |code: &str| -> String {
+            let value: Value = lua.load(code).eval().expect("a value");
+            type_of(&value)
+        };
+        assert_eq!(named("return nil"), "nil");
+        assert_eq!(named("return false"), "boolean");
+        assert_eq!(named("return 1.5"), "number");
+        assert_eq!(named("return 'x'"), "string");
+        assert_eq!(named("return print"), "function");
+        assert_eq!(named("return coroutine.create(print)"), "thread");
+        assert_eq!(named("return buffer.create(1)"), "buffer");
+        assert_eq!(named("return vector.create(1, 2, 3)"), "vector");
+        assert_eq!(named("return {}"), "table");
+        assert_eq!(named("return setmetatable({}, { __type = 'Foo' })"), "table", "Luau reads `__type` of a userdata only");
+        let plain = lua.create_any_userdata(7_u8).expect("a userdata");
+        assert_eq!(type_of(&Value::UserData(plain)), "u8", "mlua names every userdata it makes (`__type`)");
+        assert_eq!(type_of(&Value::LightUserData(mlua::LightUserData(std::ptr::null_mut()))), "userdata");
+        assert_eq!(type_of(&Value::Integer(3)), "number");
     }
 }
