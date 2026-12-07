@@ -149,8 +149,8 @@ in turn), so what holds is not tied to the order calls return.
 
 - **The guarantee:** a dropped error's slot is let go of by the first sweep that drains the registry after the slot was
   queued and after every sweep that counted the error has set the flag again. Setting the flag again leaves the cleanup
-  pending; it does not start a sweep, so the slot is let go of when the next mlua-ir function returns (or when the state
-  is closed). Nothing builds up, and no value stays rooted past that next return. The
+  pending until a later sweep drains the queued slot, or the state is closed; it does not start a sweep itself, and with
+  overlapping sweeps the next return is not promised to be that sweep. Nothing builds up. The
   test `an_error_dropped_in_the_gap_of_a_sweep_is_let_go_of_by_the_first_sweep_after_it_finishes` drives one such
   interleaving (several calls returning in the gap, then the first return after the re-arm draining it); it is an
   example of the guarantee, not the only order.

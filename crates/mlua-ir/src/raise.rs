@@ -117,8 +117,9 @@ impl Drop for Alive {
 /// the order varies (another kept error sets the flag again; a later sweep can pause in turn), so the guarantee is tied
 /// to a draining sweep, not to the order calls return: a dropped error's slot is let go of by the first sweep that
 /// drains the registry after the slot was queued and after every sweep that counted it has set the flag again. Setting
-/// the flag again leaves the cleanup pending; it does not start a sweep, so the slot is let go of when the next
-/// mlua-ir function returns (or when the state is closed). Nothing builds up. It changes no result, only when the
+/// the flag again leaves the cleanup pending until a later sweep drains the queued slot, or the state is closed; it
+/// does not start a sweep itself, and with overlapping sweeps the next return is not promised to be that sweep.
+/// Nothing builds up. It changes no result, only when the
 /// registry lets go of a value that was already unreachable from Rust.
 /// `an_error_dropped_in_the_gap_of_a_sweep_is_let_go_of_by_the_first_sweep_after_it_finishes` drives one such
 /// interleaving, with several calls returning in the gap, and fails if the delay ever becomes a leak.
