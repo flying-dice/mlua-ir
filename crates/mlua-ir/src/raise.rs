@@ -15,8 +15,9 @@
 //!   .. }` whose `tostring` is a plain sentence.
 //! - **What a script's function raised** while Rust called it ([`Callback::call`](crate::Callback::call)) is raised
 //!   again unchanged: the same string, the same table. Nothing the script wrote runs on the way (its `__tostring`
-//!   is not read), and the value is let go of once it is raised again, or once the callback that raised it is
-//!   dropped: it is collected when the script lets go of it too.
+//!   is not read), and the registry lets go of the value once it is raised again: it is collected when the script
+//!   lets go of it too. A value the module drops instead waits in the registry until the next registry value takes
+//!   its slot, or until a callback's error is raised again.
 //!
 //! Anything else (an error from the engine, from a host) passes through as it always did: as mlua's error object.
 //!
@@ -56,8 +57,9 @@ pub(crate) fn refuse(message: String) -> mlua::Error {
 /// text is for a host that prints the error ([`describe`]).
 ///
 /// A dropped [`RegistryKey`] only queues its slot: the value stays in the registry until the slot is taken again or
-/// the registry is told to let go (`expire_registry_values`). [`failure`] lets go once it has the value, and so does
-/// the [`Callback`](crate::Callback) that raised it, when it is dropped.
+/// the registry is told to let go (`expire_registry_values`). [`failure`] lets go once it has the value, inside the
+/// call: nothing lets go when a [`Callback`](crate::Callback) is dropped, which the collector can do, and the
+/// collector may not call into the state.
 #[derive(Debug)]
 pub(crate) struct ScriptRaised {
     value: RegistryKey,

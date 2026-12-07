@@ -164,6 +164,26 @@ pub mod errors {
             f.call()
         }
     }
+
+    /// A callback, kept.
+    #[derive(Clone, Object)]
+    pub struct Keeper {
+        f: Arc<Callback<fn() -> ()>>,
+    }
+
+    #[mlua_ir::object]
+    impl Keeper {
+        /// A keeper of `f`.
+        #[allow(clippy::arc_with_non_send_sync, reason = "an object is `Send` under mlua's `send`, which an `Rc` is not")]
+        pub fn new(f: Callback<fn() -> ()>) -> Keeper {
+            Keeper { f: Arc::new(f) }
+        }
+
+        /// Whether the kept callback raised; what it raised is dropped.
+        pub fn failed(&self) -> bool {
+            self.f.call().is_err()
+        }
+    }
 }
 
 fn run(code: &str) {
@@ -630,31 +650,85 @@ fn a_callback_s_error_is_raised_again_without_running_its_tostring() {
     "##);
 }
 
+/// Whether `value`, raised by a callback the way `call` raises it and then as `then` says, is collected.
+fn collected_after(call: &str, then: &str) -> bool {
+    let lua = mlua::Lua::new();
+    mlua_ir::install(&lua).expect("the modules install");
+    lua.load(format!(
+        r#"
+        errors = require("@test/errors")
+        weak = setmetatable({{}}, {{ __mode = "v" }})
+        local value = {{}}
+        weak.value = value
+        {call}
+        {then}
+        "#
+    ))
+    .set_name("=script")
+    .exec()
+    .expect("the script runs");
+    lua.gc_collect().expect("a collection");
+    lua.load("return weak.value == nil").eval().expect("the script runs")
+}
+
 #[test]
-fn a_callback_s_error_is_collected_once_nothing_reaches_it() {
-    // each in a state of its own: a later error would take the slot an earlier one left, and so free it
-    for (how, call) in [
-        ("raised again to the script, which lets go of it", "assert(not pcall(errors.apply, function() error(value) end, 1))"),
-        ("dropped by the module", "assert(errors.ignoring(function() error(value) end))"),
+fn a_callback_s_error_raised_again_is_collected_once_the_script_lets_go_of_it() {
+    // in a state of its own: no later error takes the slot it left
+    assert!(collected_after("assert(not pcall(errors.apply, function() error(value) end, 1))", ""));
+}
+
+#[test]
+fn a_callback_s_error_the_module_drops_is_collected_after_the_next_registry_value_or_raised_error() {
+    // the documented limit: a dropped error's slot is only queued, and dropping the callback does not free it
+    let dropped = "assert(errors.ignoring(function() error(value) end))";
+    for (then, how) in [
+        ("assert(errors.ignoring(function() error({}) end))", "the next registry value takes its slot"),
+        ("assert(not pcall(errors.apply, function() error({}) end, 1))", "a callback's error is raised again"),
     ] {
-        let lua = mlua::Lua::new();
-        mlua_ir::install(&lua).expect("the modules install");
-        lua.load(format!(
-            r#"
-            errors = require("@test/errors")
-            weak = setmetatable({{}}, {{ __mode = "v" }})
-            local value = {{}}
-            weak.value = value
-            {call}
-            "#
-        ))
-        .set_name("=script")
-        .exec()
-        .expect("the script runs");
-        lua.gc_collect().expect("a collection");
-        let collected: bool = lua.load("return weak.value == nil").eval().expect("the script runs");
-        assert!(collected, "a callback's error {how} is collected");
+        assert!(collected_after(dropped, then), "a dropped error is collected once {how}");
     }
+}
+
+/// Runs the test named `name` alone, in a process of its own with `CHILD` set: an abort ends that process, and the
+/// test fails instead of the whole binary.
+fn in_a_child(name: &str) {
+    let output = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+        .args(["--exact", name, "--nocapture", "--test-threads=1"])
+        .env(CHILD, "1")
+        .output()
+        .expect("the child runs");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "the child failed ({}):\n{stdout}\n{stderr}", output.status);
+    assert!(stdout.contains("1 passed"), "the child ran the test:\n{stdout}");
+}
+
+const CHILD: &str = "MLUA_IR_TEST_CHILD";
+
+#[test]
+fn a_kept_callback_that_raised_is_collected_with_its_object_without_aborting() {
+    // the collector drops the object, and the callback in it, while nothing may call into the state
+    if std::env::var_os(CHILD).is_none() {
+        return in_a_child("a_kept_callback_that_raised_is_collected_with_its_object_without_aborting");
+    }
+    let lua = mlua::Lua::new();
+    mlua_ir::install(&lua).expect("the modules install");
+    lua.load(
+        r#"
+        local errors = require("@test/errors")
+        weak = setmetatable({}, { __mode = "v" })
+        local keeper = errors.Keeper.new(function() error({}) end)
+        assert(keeper:failed() and keeper:failed())
+        weak.keeper = keeper
+        keeper = nil
+        "#,
+    )
+    .set_name("=script")
+    .exec()
+    .expect("the script runs");
+    lua.gc_collect().expect("a collection");
+    let collected: bool = lua.load("return weak.keeper == nil").eval().expect("the script runs");
+    assert!(collected, "the object is collected");
 }
 
 #[test]
