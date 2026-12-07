@@ -163,7 +163,7 @@ fn not_userdata(value: &Value, nothing_follows: bool, function: &str, type_name:
 }
 
 /// Why a userdata could not be borrowed as `self`, as Luau words a refused argument: it is another type (or one a
-/// scope has ended), or another call is using it. Any other error as it is.
+/// scope has ended), or another call is using it.
 fn not_this(error: mlua::Error, this: &AnyUserData, function: &str, type_name: &str) -> mlua::Error {
     match error {
         mlua::Error::UserDataTypeMismatch | mlua::Error::UserDataDestructed => {
@@ -173,17 +173,16 @@ fn not_this(error: mlua::Error, this: &AnyUserData, function: &str, type_name: &
     }
 }
 
-/// A `self` that could not be borrowed because another call is using it, as Luau words a refused argument; any
-/// other error as it is.
+/// A `self` that could not be borrowed because another call is using it, as Luau words a refused argument.
+///
+/// A userdata already checked to be a live `T` (by `is::<T>()`, or by [`not_this`] when the error is not a type or a
+/// destruction) fails to borrow only because another call holds it, so the error is a borrow error.
 fn in_use(error: mlua::Error, function: &str, type_name: &str) -> mlua::Error {
-    match error {
-        mlua::Error::UserDataBorrowError | mlua::Error::UserDataBorrowMutError => {
-            refused(function, 1, &format!("{type_name} is already in use"), false)
-        }
-        // Unreachable: a userdata checked to be a `T` (or refused by `not_this` when it is not, or is destroyed) fails
-        // to borrow only because another call holds it.
-        other => other,
-    }
+    debug_assert!(
+        matches!(error, mlua::Error::UserDataBorrowError | mlua::Error::UserDataBorrowMutError),
+        "a `{type_name}` self failed to borrow for a reason other than another call using it: {error:?}"
+    );
+    refused(function, 1, &format!("{type_name} is already in use"), false)
 }
 
 /// Refuses arguments past the last parameter (Lua would drop them silently). The function takes `taken`

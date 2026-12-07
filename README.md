@@ -147,20 +147,24 @@ clear sweeps nothing, so the slot can stay queued for the length of the pause. W
 order varies (another error kept in the gap sets the flag again and an earlier return may sweep; a later sweep may pause
 in turn), so what holds is not tied to the order calls return.
 
-- **The guarantee:** a dropped error's slot is let go of by the first sweep that drains the registry after the slot was
-  queued and after every sweep that counted the error has set the flag again. Setting the flag again leaves the cleanup
-  pending until a later sweep drains the queued slot, or the state is closed; it does not start a sweep itself, and with
-  overlapping sweeps the next return is not promised to be that sweep. Nothing builds up. The
-  test `an_error_dropped_in_the_gap_of_a_sweep_is_let_go_of_by_the_first_sweep_after_it_finishes` drives one such
-  interleaving (several calls returning in the gap, then the first return after the re-arm draining it); it is an
-  example of the guarantee, not the only order.
+- **The bound:** a slot dropped in a paused sweep's gap is drained by the first sweep that starts after the paused
+  sweep re-arms the flag. Any later return either sweeps or finds a sweep that started after the re-arm, and that sweep
+  drains. So no chain of re-arms can starve it. It is unbounded only if the host never resumes polling a future: an idle
+  state keeps that slot until its next call or until it closes. Nothing builds up.
+- **Two tests drive it:** `an_error_dropped_in_the_gap_of_a_sweep_is_let_go_of_by_the_first_sweep_after_it_finishes`
+  (several calls returning in the gap, then the first return after the re-arm draining the slot) and
+  `an_error_kept_after_a_sweep_counted_and_dropped_in_its_gap_is_let_go_of_by_the_next_return` (an error the paused
+  sweep never counted: its own `keep` set the flag, so the next return sweeps). They are examples of the bound, not
+  the only orders.
 - **The conditions:** mlua's `send`, and an async host that polls outside the engine's lock. Without `send` one thread
   holds the state, and no sweep is paused in the gap.
 - **No effect on results:** only when the registry lets go of a value that nothing in Rust holds any more changes.
   The value is collected once the script lets go of it too, after that sweep.
 
-`an_error_dropped_in_the_gap_of_a_sweep_is_let_go_of_by_the_first_sweep_after_it_finishes` (in `raise.rs`) drives that
-interleaving step by step, with several calls returning in the gap, and fails if the delay ever becomes a leak.
+Both tests are in `raise.rs`, and fail if the delay ever becomes a leak.
+
+Follow-up: model-check the expire/keep/drop protocol with loom, covering N overlapping paused sweeps. That turns "no
+build-up" from argued into checked.
 
 ## Definitions
 
