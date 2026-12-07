@@ -112,13 +112,15 @@ impl Drop for Alive {
 /// A sweep paused between its clear and its re-arm leaves a gap in which the flag is clear while the registry still
 /// holds a value. Mlua's `send` lets that happen when a [`Host::async_function`](crate::Host::async_function) polls
 /// its future outside the engine's lock. If the error the sweep counted is dropped in the gap, its slot is queued
-/// after the sweep let the registry go; a second call that returns in the gap finds the flag clear and sweeps
-/// nothing; the first sweep then sets the flag again (it counted the error) without having let go of the new slot.
-/// The next return that sweeps, the third call to return, lets go of it. So the registry lets go of a dropped error
-/// by the third call that returns at the latest, never later, and nothing builds up: the flag is set again whenever
-/// the count it read was not zero. It changes no result, only when the registry lets go of a value that was already
-/// unreachable from Rust. `an_error_dropped_in_the_gap_of_a_sweep_is_let_go_of_by_the_third_call_at_the_latest`
-/// drives that interleaving and fails if the delay ever becomes a leak.
+/// after the sweep let the registry go. Every call that returns while the sweep is paused finds the flag clear and
+/// sweeps nothing, however many there are: the delay is not a number of calls. The paused sweep then finishes and
+/// sets the flag again (it counted the error), and the first call that returns after that sweeps and lets go of the
+/// slot. So the registry lets go of a dropped error by the first sweep after the paused sweep finishes; calls that
+/// return while it is paused do not let go of it. Nothing builds up: the flag is set again whenever the count the
+/// sweep read was not zero, so a dropped error is never left rooted for good. It changes no result, only when the
+/// registry lets go of a value that was already unreachable from Rust.
+/// `an_error_dropped_in_the_gap_of_a_sweep_is_let_go_of_by_the_first_sweep_after_it_finishes` drives that
+/// interleaving, with several calls returning in the gap, and fails if the delay ever becomes a leak.
 #[derive(Debug, Default)]
 pub(crate) struct Expiry {
     /// Set when a script's error is kept; cleared by a sweep, and set again by it while a script's error is left.
@@ -191,8 +193,9 @@ fn script_raised(lua: &Lua, value: Value) -> mlua::Error {
     let text = describe(&value);
     match Expiry::keep(lua, value, text) {
         Ok(raised) => mlua::Error::external(raised),
-        // Unreachable, so not covered: `keep` fails only when the state cannot make a registry slot (out of memory), and
-        // no test can make that one allocation fail. The error is passed on as it is, as any engine error is.
+        // `keep` fails when the tracker is missing or the state cannot make a registry slot (a memory limit makes it
+        // return `MemoryError`, a stack that cannot grow `StackError`). The error is forwarded as it is, as any engine
+        // error is, and nothing was kept or counted: see `a_registry_that_cannot_grow_forwards_its_error_and_counts_nothing`.
         Err(error) => error,
     }
 }
@@ -506,12 +509,14 @@ mod tests {
     }
 
     /// The known limit of the sweep under `send` (see [`Expiry`], "A bound"): a sweep that is paused between its
-    /// clear and its re-arm (a host that polls an async function's future outside the engine's lock) lets a second
-    /// call return without a sweep of its own, and re-arms with the error's slot queued and not let go of. The
-    /// error is let go of by the third call that returns, never later. A change that turns that delay into a leak
-    /// (a re-arm that is lost, a flag left clear) fails here.
+    /// clear and its re-arm (a host that polls an async function's future outside the engine's lock) leaves a gap
+    /// in which every call that returns finds the flag clear and sweeps nothing, however many there are. The error
+    /// dropped in the gap stays rooted until the paused sweep has finished and set the flag again; the first call
+    /// that returns after that lets go of it. A change that turns that delay into a leak (a re-arm that is lost, a
+    /// flag left clear) fails here: the error would stay rooted for good.
     #[test]
-    fn an_error_dropped_in_the_gap_of_a_sweep_is_let_go_of_by_the_third_call_at_the_latest() {
+    fn an_error_dropped_in_the_gap_of_a_sweep_is_let_go_of_by_the_first_sweep_after_it_finishes() {
+        const IN_THE_GAP: usize = 5;
         let lua = Lua::new();
         let tracker = expiry(&lua).expect("the tracker");
         // a call as mlua-ir makes it: it returns through `finish`, which settles
@@ -523,22 +528,27 @@ mod tests {
         let raised = Expiry::keep(&lua, value, "kept".into()).expect("the error is kept");
         assert!(tracker.pending.load(Ordering::SeqCst), "the error was kept and the flag is set");
 
-        let (engine, theirs) = (lua.clone(), Arc::clone(&tracker));
+        let (engine, theirs, weakly) = (lua.clone(), Arc::clone(&tracker), weak.clone());
         // the first call's sweep is paused after it cleared the flag and let the registry go, before it sets the flag
-        // again; in the gap the module drops the error, and a second call returns
+        // again; in the gap the module drops the error, and several calls return
         between(
             Point::SweepExpired,
             move || {
                 drop(raised);
-                assert!(!theirs.pending.load(Ordering::SeqCst), "the gap: the flag is clear, so a second call skips its sweep");
-                engine.load("returns()").exec().expect("the second call returns");
+                for returned in 1..=IN_THE_GAP {
+                    assert!(!theirs.pending.load(Ordering::SeqCst), "the gap: the flag is clear, so call {returned} skips its sweep");
+                    engine.load("returns()").exec().expect("a call in the gap returns");
+                    assert!(!collected(&engine, &weakly), "call {returned} returned in the gap and let go of the error");
+                }
             },
             call,
         );
-        // the first sweep finished and set the flag again: it counted the error before it was dropped
-        assert!(tracker.pending.load(Ordering::SeqCst), "the first sweep set the flag again");
-        call(); // the third call: its sweep lets go of the slot
-        assert!(collected(&lua, &weak), "the error is still rooted after the third call: the delay is a leak");
+        // the paused sweep finished and set the flag again: it counted the error before it was dropped
+        assert!(tracker.pending.load(Ordering::SeqCst), "the paused sweep set the flag again");
+        assert!(!collected(&lua, &weak), "nothing has swept since the gap: the error is still rooted");
+        call(); // the first call to return after the paused sweep finished: its sweep lets go of the slot
+        assert!(collected(&lua, &weak), "the error is still rooted after the next sweep: the delay is a leak");
+        assert!(!tracker.pending.load(Ordering::SeqCst), "no error is left, so the flag stays clear");
     }
 
     /// Threads installing into one fresh engine at once all capture the one tracker.
@@ -584,6 +594,32 @@ mod tests {
         assert_eq!(script_raised(&lua, Value::Boolean(false)).to_string(), "false");
         let kept = script_raised(&lua, Value::Error(Box::new(mlua::Error::runtime("from Rust"))));
         assert!(matches!(kept, mlua::Error::RuntimeError(ref m) if m == "from Rust"), "{kept}");
+    }
+
+    /// The arm of [`script_raised`] that forwards an error of the tracker or the registry: `keep` fails when the
+    /// state cannot make a registry slot, which a memory limit makes it do once the registry has to grow.
+    #[test]
+    fn a_registry_that_cannot_grow_forwards_its_error_and_counts_nothing() {
+        let lua = Lua::new();
+        let tracker = expiry(&lua).expect("the tracker");
+        let table = lua.create_table().expect("a table");
+        lua.gc_collect().expect("a collection");
+        lua.set_memory_limit(lua.used_memory()).expect("a memory limit");
+        // fill the registry until it has to grow: the slot that cannot be made is the one the error would take
+        let mut held = Vec::new();
+        let full = (0..10_000).find_map(|_| match lua.create_registry_value(true) {
+            Ok(slot) => {
+                held.push(slot);
+                None
+            }
+            Err(error) => Some(error),
+        });
+        assert!(matches!(full, Some(mlua::Error::MemoryError(_))), "the registry never ran out of memory: {full:?}");
+        let error = script_raised(&lua, Value::Table(table));
+        assert!(matches!(error, mlua::Error::MemoryError(_)), "an engine error is forwarded as it is: {error:?}");
+        assert!(error.downcast_ref::<ScriptRaised>().is_none(), "a script's error was made without a registry slot");
+        assert_eq!(tracker.live.load(Ordering::SeqCst), 0, "an error that was not kept is not counted");
+        assert!(!tracker.pending.load(Ordering::SeqCst), "an error that was not kept sets no flag");
     }
 
     #[test]

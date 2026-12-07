@@ -138,23 +138,25 @@ wrapper adds +12 to +22 ns per call against a target of at most 30 ns. The track
 call returns. Measured at the final M4 revision as instructions retired (`/usr/bin/time -l`, release, median of 5), a
 plain call is about 2,735 instructions, about 10 more than the bookkeeping before M4.
 
-### Known limitation: the registry may hold a dropped error one call longer (`send`)
+### Known limitation: the registry may hold a dropped error until a paused sweep finishes (`send`)
 
 Under mlua's `send`, with a host whose `Host::async_function` polls the future outside the engine's lock, a sweep of
 the registry (see "What a script's callback raises", above) can be paused between clearing its flag and setting it
-again. If an error that a module kept from a callback is dropped in that gap, a second call that returns in the gap
-finds the flag clear and lets go of nothing, and the first sweep then sets the flag again without having let go of
-the new slot. The value stays in the registry until the next call that returns lets go of it.
+again. If an error that a module kept from a callback is dropped in that gap, no call that returns in the gap sweeps:
+each finds the flag clear and lets go of nothing, however many calls there are. The paused sweep then finishes and sets
+the flag again, without having let go of the new slot, and the value stays in the registry until the next call that
+returns lets go of it.
 
-- **The bound:** a dropped error is let go of by the third call that returns, never later. Nothing builds up: the
-  flag is set again whenever the sweep counted an error, until its slot is let go of.
+- **The bound:** a dropped error is let go of by the first sweep after the paused sweep finishes. Calls that return
+  while it is paused do not let go of it, so the delay is not a number of calls but the length of the pause. Nothing
+  builds up: the flag is set again whenever the sweep counted an error, until its slot is let go of.
 - **The conditions:** mlua's `send`, and an async host that polls outside the engine's lock. Without `send` one thread
   holds the state, and no sweep is paused in the gap.
 - **No effect on results:** only when the registry lets go of a value that nothing in Rust holds any more changes.
-  The value is collected once the script lets go of it too, one call later in this case.
+  The value is collected once the script lets go of it too, after that sweep.
 
-`an_error_dropped_in_the_gap_of_a_sweep_is_let_go_of_by_the_third_call_at_the_latest` (in `raise.rs`) drives that
-interleaving step by step and fails if the delay ever becomes a leak.
+`an_error_dropped_in_the_gap_of_a_sweep_is_let_go_of_by_the_first_sweep_after_it_finishes` (in `raise.rs`) drives that
+interleaving step by step, with several calls returning in the gap, and fails if the delay ever becomes a leak.
 
 ## Definitions
 
