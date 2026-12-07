@@ -81,7 +81,11 @@ The house error model, in every module by default (neoc decision 034):
   again, in whichever Lua state it is given to.
 - **What a script's callback raises passes on unchanged.** `Callback::call` calls the script's function through the
   built-in `pcall`, and a function that passes the error on (`Result<T, mlua::Error>`) raises it again as it was: the
-  callback's string with the callback's position, the very table it raised.
+  callback's string with the callback's position, the very table it raised. Nothing the script wrote runs on the way
+  (a host that prints the error gets a table's type and address, never its `__tostring`). The value waits in the
+  registry while Rust holds the error, and the registry lets go of it once it is raised again, or once the callback
+  is dropped (when the call it was given to ends, unless the module keeps it): it is collected when the script lets go
+  of it too.
 
 mlua's own error objects and words (`error converting Lua nil to function`, `bad argument`, `runtime error:`,
 `error mutably borrowing userdata`) do not reach a script from any of these. What still does: an error a host or a
@@ -97,10 +101,11 @@ userdata at an address only mlua-ir has), the value, and whether the caller's po
 one Luau frame, made once for each number of results, so a call returns exactly the values it did without it.
 
 The wrapper raises with `error` and catches callbacks with `pcall`, taken once for each Lua state, when the first
-function is made. A host whose scripts can change their globals gives the built-ins it kept: `Host::built_in`. With no
-host, mlua-ir takes the globals, and only if they are still the built-ins (a C function Luau names `error`, `pcall`): a
-script that replaced one first (`error = function() end`) makes the module fail to install, where it would otherwise
-make every wrong call succeed silently.
+function is made, and kept in the state's registry, where no script reaches (not in its app data, which cannot take a
+value while a host holds some of its own). A host whose scripts can change their globals gives the built-ins it kept:
+`Host::built_in`. With no host, mlua-ir takes the globals, and only if they are still the built-ins (a C function Luau
+names `error`, `pcall`): a script that replaced one first (`error = function() end`) makes the module fail to install,
+where it would otherwise make every wrong call succeed silently.
 
 The wrapper is compiled with no debug information, in a chunk named `=[C]`, so it reads like a C function: a
 traceback shows `[C]` with no line, `debug.info(f, "s")` is `[C]`, and `error(message, level)` that lands on it adds no
@@ -122,8 +127,6 @@ Nanoseconds per call, release builds, the minimum of 20 alternating runs of a mi
 on one machine under load from other work; the M4 column is from an earlier session of 4 runs. An empty Luau closure
 call measured 11.1 ns in the same runs. What is added is the wrapper's frame: a Luau call that forwards its varargs and
 compares one value. The failure path is cheaper than before M4, because no traceback is built.
-
-## Definitions
 
 ## Definitions
 

@@ -14,7 +14,9 @@
 //! - **A raised error** (`Result<T, Raise<E>>`) is raised as the table a returned `E` is: `{ kind, message, op,
 //!   .. }` whose `tostring` is a plain sentence.
 //! - **What a script's function raised** while Rust called it ([`Callback::call`](crate::Callback::call)) is raised
-//!   again unchanged: the same string, the same table.
+//!   again unchanged: the same string, the same table. Nothing the script wrote runs on the way (its `__tostring`
+//!   is not read), and the value is let go of once it is raised again, or once the callback that raised it is
+//!   dropped: it is collected when the script lets go of it too.
 //!
 //! Anything else (an error from the engine, from a host) passes through as it always did: as mlua's error object.
 //!
@@ -25,13 +27,11 @@
 //! adds no position. It is still a frame: a level counted from inside a callback that a native function called is
 //! one higher than it would be in Luau's own built-ins, and `debug.info(f, "l")` is a line number, not `-1`.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
 use std::ffi::c_void;
 use std::fmt;
 
 use mlua::chunk::Compiler;
-use mlua::{FromLuaMulti, Function, LightUserData, Lua, MultiValue, RegistryKey, Value};
+use mlua::{FromLuaMulti, Function, LightUserData, Lua, MultiValue, RegistryKey, Table, Value};
 
 use crate::error::RaisedError;
 
@@ -53,7 +53,11 @@ pub(crate) fn refuse(message: String) -> mlua::Error {
 }
 
 /// What a script's own function raised, on its way through Rust: kept in the registry, raised again unchanged. Its
-/// text is what `tostring` said of the value when it was caught, for a host that prints the error.
+/// text is for a host that prints the error ([`describe`]).
+///
+/// A dropped [`RegistryKey`] only queues its slot: the value stays in the registry until the slot is taken again or
+/// the registry is told to let go (`expire_registry_values`). [`failure`] lets go once it has the value, and so does
+/// the [`Callback`](crate::Callback) that raised it, when it is dropped.
 #[derive(Debug)]
 pub(crate) struct ScriptRaised {
     value: RegistryKey,
@@ -74,14 +78,25 @@ fn script_raised(lua: &Lua, value: Value) -> mlua::Error {
     if let Value::Error(error) = value {
         return *error;
     }
-    let text = match &value {
-        Value::String(s) => s.to_string_lossy(),
-        other => other.to_string().unwrap_or_else(|_| other.type_name().to_owned()),
-    };
+    let text = describe(&value);
     match lua.create_registry_value(value) {
         Ok(value) => mlua::Error::external(ScriptRaised { value, text }),
         // Unreachable short of the state running out of memory: a registry slot is all this takes.
         Err(error) => error,
+    }
+}
+
+/// What a host is told of a value a script raised: a string's text, a number's, `nil`'s or a boolean's, else the
+/// value's type and address, as `tostring` writes a value with no `__tostring`. Never the value's own `__tostring`:
+/// that is the script's code, which could change the value before it is raised again, or raise.
+fn describe(value: &Value) -> String {
+    match value {
+        Value::String(s) => s.to_string_lossy(),
+        Value::Table(_) | Value::Function(_) | Value::Thread(_) | Value::UserData(_) | Value::Buffer(_) | Value::Other(_) => {
+            format!("{}: {:p}", value.type_name(), value.to_pointer())
+        }
+        // nil, a boolean, a number, a vector, a light userdata: written by mlua, no metamethod is read
+        plain => plain.to_string().unwrap_or_default(),
     }
 }
 
@@ -117,47 +132,55 @@ end
     )
 }
 
-/// What an engine keeps for raising: the built-ins it raises and catches with, and a wrapper factory for each
-/// number of results, made once.
-struct Raising {
-    error: Function,
-    pcall: Function,
-    factories: RefCell<HashMap<usize, Function>>,
+/// Where an engine keeps what it raises with, in its registry: a table of the built-in `error` and `pcall` and of a
+/// wrapper factory for each number of results. In the registry, which no script reaches, and not in the app data,
+/// which cannot take a value while a host holds some of its own (an `AppDataRef`).
+const RAISING: &str = "mlua-ir raising";
+
+/// The engine's [`RAISING`] table, made the first time from the built-ins the host gives
+/// ([`Host::built_in`](crate::Host::built_in)) and kept for as long as the engine lives.
+fn raising_state(lua: &Lua) -> mlua::Result<Table> {
+    if let Some(state) = lua.named_registry_value::<Option<Table>>(RAISING)? {
+        return Ok(state);
+    }
+    let state = lua.create_table()?;
+    state.raw_set("error", crate::host::built_in(lua, "error")?)?;
+    state.raw_set("pcall", crate::host::built_in(lua, "pcall")?)?;
+    lua.set_named_registry_value(RAISING, &state)?;
+    Ok(state)
 }
 
-/// Runs `f` with the engine's [`Raising`], made the first time from the built-ins the host gives
-/// ([`Host::built_in`](crate::Host::built_in)).
-fn with_raising<R>(lua: &Lua, f: impl FnOnce(&Raising) -> mlua::Result<R>) -> mlua::Result<R> {
-    if let Some(raising) = lua.app_data_ref::<Raising>() {
-        return f(&raising);
+/// The built-in `pcall` of [`RAISING`], also kept in the app data, which is faster to read, once the app data can
+/// take it.
+struct Pcall(Function);
+
+fn kept_pcall(lua: &Lua) -> mlua::Result<Function> {
+    if let Some(kept) = lua.app_data_ref::<Pcall>() {
+        return Ok(kept.0.clone());
     }
-    let raising = Raising {
-        error: crate::host::built_in(lua, "error")?,
-        pcall: crate::host::built_in(lua, "pcall")?,
-        factories: RefCell::new(HashMap::new()),
-    };
-    let result = f(&raising);
-    // Kept for the next function, unless the engine's app data is borrowed now: then it is made again next time.
-    let _ = lua.try_set_app_data(raising);
-    result
+    let pcall: Function = raising_state(lua)?.raw_get("pcall")?;
+    // only a copy: while a host holds some of the app data, the next call reads the registry again
+    let _ = lua.try_set_app_data(Pcall(pcall.clone()));
+    Ok(pcall)
 }
 
 /// Wraps a native function with `results` results (one that reports a failure with [`finish`]) so that it raises
 /// what it reports.
 pub(crate) fn raising(lua: &Lua, native: Function, results: usize) -> mlua::Result<Function> {
-    let factory = with_raising(lua, |raising| {
-        if let Some(factory) = raising.factories.borrow().get(&results) {
-            return Ok(factory.clone());
+    let state = raising_state(lua)?;
+    let factory = match state.raw_get::<Option<Function>>(results)? {
+        Some(factory) => factory,
+        None => {
+            let factory: Function = lua
+                .load(source(results))
+                .set_name("=[C]")
+                .set_compiler(Compiler::new().set_debug_level(0))
+                .set_environment(lua.create_table()?)
+                .call((state.raw_get::<Function>("error")?, failed()))?;
+            state.raw_set(results, &factory)?;
+            factory
         }
-        let factory: Function = lua
-            .load(source(results))
-            .set_name("=[C]")
-            .set_compiler(Compiler::new().set_debug_level(0))
-            .set_environment(lua.create_table()?)
-            .call((raising.error.clone(), failed()))?;
-        raising.factories.borrow_mut().insert(results, factory.clone());
-        Ok(factory)
-    })?;
+    };
     factory.call(native)
 }
 
@@ -177,7 +200,11 @@ fn failure(lua: &Lua, error: mlua::Error) -> mlua::Result<MultiValue> {
     } else if let Some(raised) = error.downcast_ref::<RaisedError>() {
         (raised.table(lua)?, false)
     } else if let Some(ScriptRaised { value, .. }) = error.downcast_ref::<ScriptRaised>() {
-        (lua.registry_value::<Value>(value)?, false)
+        let value = lua.registry_value::<Value>(value)?;
+        // the slot is let go of now, not when another value takes it: the value lives as long as the script keeps it
+        drop(error);
+        lua.expire_registry_values();
+        (value, false)
     } else {
         return Err(error);
     };
@@ -200,7 +227,7 @@ where
 /// Calls a script's function with `args` through the built-in `pcall`, and returns its first result. What it raises
 /// comes back as the error that raises it again unchanged (a string stays that string, a table that table).
 pub(crate) fn call_script(lua: &Lua, function: &Function, args: Vec<Value>) -> mlua::Result<Value> {
-    let pcall = with_raising(lua, |raising| Ok(raising.pcall.clone()))?;
+    let pcall = kept_pcall(lua)?;
     let mut call = Vec::with_capacity(args.len() + 1);
     call.push(Value::Function(function.clone()));
     call.extend(args);
@@ -236,5 +263,31 @@ mod tests {
         assert_eq!(script_raised(&lua, Value::Boolean(false)).to_string(), "false");
         let kept = script_raised(&lua, Value::Error(Box::new(mlua::Error::runtime("from Rust"))));
         assert!(matches!(kept, mlua::Error::RuntimeError(ref m) if m == "from Rust"), "{kept}");
+    }
+
+    #[test]
+    fn a_raised_value_is_described_without_running_the_script_s_code() {
+        let lua = Lua::new();
+        let values: (Value, Value, Value, Value, Value) = lua
+            .load(
+                r#"
+                local loud = { __tostring = function() error("tostring ran") end }
+                local proxy = newproxy(true)
+                getmetatable(proxy).__tostring = loud.__tostring
+                return setmetatable({}, loud), function() end, coroutine.create(function() end), proxy, buffer.create(1)
+                "#,
+            )
+            .eval()
+            .expect("the values");
+        let (table, function, thread, userdata, buffer) = values;
+        for (value, kind) in [(table, "table"), (function, "function"), (thread, "thread"), (userdata, "userdata"), (buffer, "buffer")] {
+            let text = describe(&value);
+            assert_eq!(text, format!("{kind}: {:p}", value.to_pointer()));
+        }
+        assert_eq!(describe(&Value::String(lua.create_string(b"bo\xffom").expect("a string"))), "bo\u{fffd}om");
+        assert_eq!(describe(&Value::Integer(3)), "3");
+        assert_eq!(describe(&Value::Number(1.5)), "1.5");
+        assert_eq!(describe(&Value::Nil), "nil");
+        assert_eq!(describe(&Value::Boolean(true)), "true");
     }
 }

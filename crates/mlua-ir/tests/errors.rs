@@ -84,6 +84,11 @@ pub mod errors {
         f.call(n)
     }
 
+    /// Whether `f` raised; what it raised is dropped.
+    pub fn ignoring(f: Callback<fn() -> ()>) -> bool {
+        f.call().is_err()
+    }
+
     /// A tally of named counts.
     #[derive(Debug, Deserialize, Shape)]
     pub struct Tally {
@@ -597,4 +602,101 @@ fn a_nameless_c_function_standing_in_for_pcall_that_answers_no_status_is_an_erro
         .expect("the script runs");
     assert!(!ok);
     assert!(err.contains("`pcall` answered no status"), "{err}");
+}
+
+#[test]
+fn a_callback_s_error_is_raised_again_without_running_its_tostring() {
+    // the value is kept as it was raised: nothing the script wrote runs on its way through Rust
+    run(r##"
+        local errors = require("@test/errors")
+        local calls = 0
+        local raised = setmetatable({ n = 1 }, {
+            __tostring = function(t)
+                calls += 1
+                t.n = 99
+                return "changed"
+            end,
+        })
+        local ok, err = pcall(errors.apply, function() error(raised) end, 1)
+        assert(not ok and err == raised and raised.n == 1 and calls == 0, `{raised.n} {calls}`)
+        local proxy = newproxy(true)
+        getmetatable(proxy).__tostring = function()
+            calls += 1
+            error("tostring ran")
+        end
+        local ok2, err2 = pcall(errors.apply, function() error(proxy) end, 1)
+        assert(not ok2 and err2 == proxy and calls == 0, tostring(calls))
+        assert(errors.ignoring(function() error(raised) end) and calls == 0 and raised.n == 1)
+    "##);
+}
+
+#[test]
+fn a_callback_s_error_is_collected_once_nothing_reaches_it() {
+    // each in a state of its own: a later error would take the slot an earlier one left, and so free it
+    for (how, call) in [
+        ("raised again to the script, which lets go of it", "assert(not pcall(errors.apply, function() error(value) end, 1))"),
+        ("dropped by the module", "assert(errors.ignoring(function() error(value) end))"),
+    ] {
+        let lua = mlua::Lua::new();
+        mlua_ir::install(&lua).expect("the modules install");
+        lua.load(format!(
+            r#"
+            errors = require("@test/errors")
+            weak = setmetatable({{}}, {{ __mode = "v" }})
+            local value = {{}}
+            weak.value = value
+            {call}
+            "#
+        ))
+        .set_name("=script")
+        .exec()
+        .expect("the script runs");
+        lua.gc_collect().expect("a collection");
+        let collected: bool = lua.load("return weak.value == nil").eval().expect("the script runs");
+        assert!(collected, "a callback's error {how} is collected");
+    }
+}
+
+#[test]
+fn the_built_ins_are_kept_when_the_host_holds_its_app_data_while_installing() {
+    // a host that holds its own app data while the modules install: the built-ins taken then are still the ones a
+    // callback is called through after a script replaced the globals
+    struct HostState;
+    let lua = mlua::Lua::new();
+    lua.set_app_data(HostState);
+    {
+        let _held = lua.app_data_ref::<HostState>().expect("the host's state");
+        mlua_ir::install(&lua).expect("the modules install");
+        // still held: every call reads the built-ins where install kept them
+        let doubled: (i64, i64) = lua
+            .load(
+                r#"
+                local errors = require("@test/errors")
+                local real_pcall = pcall
+                pcall = nil
+                local first, second = errors.apply(function(n) return n * 2 end, 1), errors.apply(function(n) return n * 2 end, 2)
+                pcall = real_pcall
+                return first, second
+                "#,
+            )
+            .eval()
+            .expect("the script runs");
+        assert_eq!(doubled, (2, 4));
+    }
+    let (ok, value, refused): (bool, i64, String) = lua
+        .load(
+            r#"
+            local errors = require("@test/errors")
+            local real_pcall = pcall
+            pcall = nil
+            local ok, value = real_pcall(errors.apply, function(n) return n * 2 end, 4)
+            local _, refused = real_pcall(errors.double, "x")
+            return ok, value, refused
+            "#,
+        )
+        .eval()
+        .expect("the script runs");
+    assert!(ok, "the callback is still called: {value}");
+    assert_eq!(value, 8);
+    assert_eq!(refused, "invalid argument #1 to 'double' (whole number from 0 to 4294967295 expected, got string)");
 }

@@ -4,6 +4,7 @@
 //! parameter names are read from the signature by the module macro, the types through [`Shape`].
 
 use std::marker::PhantomData;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use mlua::{Function, Lua, Value, WeakLua};
 
@@ -14,8 +15,26 @@ use crate::shape::Shape;
 
 pub struct Callback<F> {
     func: Function,
-    lua: WeakLua,
+    release: Release,
     _signature: PhantomData<F>,
+}
+
+/// The callback's state, and whether the callback has raised: what it raised is kept in the registry on its way
+/// through Rust (see [`crate::raise`]), and a value a module drops stays there until the registry is told to let go.
+/// The callback tells it when it is dropped: when the call it was given to ends, unless the module keeps it.
+struct Release {
+    lua: WeakLua,
+    raised: AtomicBool,
+}
+
+impl Drop for Release {
+    fn drop(&mut self) {
+        if *self.raised.get_mut()
+            && let Some(lua) = self.lua.try_upgrade()
+        {
+            lua.expire_registry_values();
+        }
+    }
 }
 
 impl<F> Callback<F> {
@@ -67,7 +86,11 @@ macro_rules! callback_arity {
         impl<$($a,)* R> FromLuaArg for Callback<fn($($a),*) -> R> {
             fn from_lua_arg(value: Value, lua: &Lua) -> Result<Self, String> {
                 match value {
-                    Value::Function(func) => Ok(Callback { func, lua: lua.weak(), _signature: PhantomData }),
+                    Value::Function(func) => Ok(Callback {
+                        func,
+                        release: Release { lua: lua.weak(), raised: AtomicBool::new(false) },
+                        _signature: PhantomData,
+                    }),
                     other => Err(expected("function", &other)),
                 }
             }
@@ -80,9 +103,10 @@ macro_rules! callback_arity {
             /// (`invalid value returned by callback (string expected, got number)`).
             #[allow(non_snake_case, clippy::too_many_arguments)]
             pub fn call(&self, $($a: $a),*) -> mlua::Result<R> {
-                let lua = self.lua.upgrade();
+                let lua = self.release.lua.upgrade();
                 let args = vec![$($a.into_lua_ret(&lua, "callback")?),*];
-                let value = crate::raise::call_script(&lua, &self.func, args)?;
+                let value = crate::raise::call_script(&lua, &self.func, args)
+                    .inspect_err(|_| self.release.raised.store(true, Ordering::Relaxed))?;
                 R::from_lua_arg(value, &lua)
                     .map_err(|e| crate::raise::refuse(format!("invalid value returned by callback ({e})")))
             }
