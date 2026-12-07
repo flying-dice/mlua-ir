@@ -12,7 +12,7 @@ use std::rc::Rc;
 use mlua::{Lua, Value};
 use serde::de::DeserializeOwned;
 
-use crate::convert::{expected, from_serde};
+use crate::convert::{expected, expected_value, from_serde};
 use crate::ir::{Field, Ty, TypeBody, TypeDef};
 use crate::registry::Registry;
 use crate::shape::Shape;
@@ -64,7 +64,7 @@ fn whole_index(key: &Value) -> Option<i64> {
 }
 
 fn fields_of(value: &Value, fields: &[Field], types: &HashMap<String, TypeDef>, path: &str, skip: Option<&str>) -> Result<(), String> {
-    let Value::Table(table) = value else { return Err(format!("{}{}", at(path), expected("a table", value))) };
+    let Value::Table(table) = value else { return Err(format!("{}{}", at(path), expected("table", value))) };
     for pair in table.pairs::<Value, Value>() {
         let (key, entry) = pair.map_err(|e| e.to_string())?;
         let key = key.to_string().unwrap_or_default();
@@ -115,12 +115,12 @@ pub(crate) fn check(value: &Value, ty: &Ty, types: &HashMap<String, TypeDef>, pa
             }
             Ok(())
         }
-        (Ty::List { .. }, value) => Err(format!("{}{}", at(path), expected("a list (a table)", value))),
-        (Ty::Map { .. }, value) => Err(format!("{}{}", at(path), expected("a map (a table)", value))),
-        (Ty::Boolean, value) if !matches!(value, Value::Boolean(_)) => Err(format!("{}{}", at(path), expected("a boolean", value))),
-        (Ty::String, value) if !matches!(value, Value::String(_)) => Err(format!("{}{}", at(path), expected("a string", value))),
+        (Ty::List { .. }, value) => Err(format!("{}{}", at(path), expected("list", value))),
+        (Ty::Map { .. }, value) => Err(format!("{}{}", at(path), expected("map", value))),
+        (Ty::Boolean, value) if !matches!(value, Value::Boolean(_)) => Err(format!("{}{}", at(path), expected("boolean", value))),
+        (Ty::String, value) if !matches!(value, Value::String(_)) => Err(format!("{}{}", at(path), expected("string", value))),
         (Ty::Number, value) if !matches!(value, Value::Number(_) | Value::Integer(_)) => {
-            Err(format!("{}{}", at(path), expected("a number", value)))
+            Err(format!("{}{}", at(path), expected("number", value)))
         }
         (Ty::Integer { min, max }, value) => {
             let whole = match *value {
@@ -131,7 +131,15 @@ pub(crate) fn check(value: &Value, ty: &Ty, types: &HashMap<String, TypeDef>, pa
             };
             #[allow(clippy::cast_precision_loss)]
             let in_range = whole.is_some_and(|n| n >= *min as f64 && n <= *max as f64);
-            if in_range { Ok(()) } else { Err(format!("{}{}", at(path), expected(&format!("a whole number from {min} to {max}"), value))) }
+            if in_range {
+                return Ok(());
+            }
+            let what = format!("whole number from {min} to {max}");
+            let reason = match value {
+                Value::Integer(_) | Value::Number(_) => expected_value(&what, value),
+                other => expected(&what, other),
+            };
+            Err(format!("{}{reason}", at(path)))
         }
         (Ty::Union { members }, value) => {
             if members.iter().any(|m| check(value, m, types, path).is_ok()) {
@@ -143,7 +151,7 @@ pub(crate) fn check(value: &Value, ty: &Ty, types: &HashMap<String, TypeDef>, pa
         (Ty::Named { name }, value) => match types.get(name).map(|t| &t.body) {
             Some(TypeBody::Record { fields } | TypeBody::Options { fields }) => fields_of(value, fields, types, path, None),
             Some(TypeBody::TaggedUnion { tag, variants }) => {
-                let Value::Table(table) = value else { return Err(format!("{}{}", at(path), expected("a table", value))) };
+                let Value::Table(table) = value else { return Err(format!("{}{}", at(path), expected("table", value))) };
                 let tag_value: Option<String> = table.raw_get(tag.as_str()).ok();
                 let names: Vec<String> = variants.iter().map(|v| format!("\"{}\"", v.tag_value)).collect();
                 match variants.iter().find(|v| Some(&v.tag_value) == tag_value.as_ref()) {
@@ -155,7 +163,9 @@ pub(crate) fn check(value: &Value, ty: &Ty, types: &HashMap<String, TypeDef>, pa
                 Value::String(s) if variants.iter().any(|v| s.to_str().is_ok_and(|t| *t == v.value)) => Ok(()),
                 other => {
                     let names: Vec<String> = variants.iter().map(|v| format!("\"{}\"", v.value)).collect();
-                    Err(format!("{}{}", at(path), expected(&format!("one of {}", names.join(", ")), other)))
+                    let what = format!("one of {}", names.join(", "));
+                    let reason = if matches!(other, Value::String(_)) { expected_value(&what, other) } else { expected(&what, other) };
+                    Err(format!("{}{reason}", at(path)))
                 }
             },
             Some(TypeBody::Alias { ty }) => check(value, ty, types, path),

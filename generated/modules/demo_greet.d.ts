@@ -23,7 +23,7 @@ interface demo_greet_TallyStatics {
    *
    * ```luau
    * local tally = greet.Tally.new()
-   * assert(tally:add() == 1 and typeof(tally) == "demo_greet_Tally")
+   * assert(tally:add() == 1 and tally.count == 1)
    * ```
    */
   "new"(this: void): demo_greet_Tally

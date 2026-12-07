@@ -23,6 +23,8 @@ import * as json from 'lib:json'
 import * as bollard from 'vnd:bollard'
 import * as greet from '@demo/greet'
 import * as blob from 'std:blob'
+import * as shared_types_ from '@demo/shared_types_'
+import * as grip from 'module'
 
 function check(this: void, condition: boolean, what: string): void {
   if (!condition) {
@@ -127,3 +129,6 @@ const tally: greet.Tally = greet.Tally.new()
 check(tally.add() === 1 && tally.count === 1, 'tally')
 const [hello, nobody] = greet.hello('')
 check(hello === undefined && nobody !== undefined && nobody.kind === 'nobody', 'hello')
+
+// 21 a bare module name: a runtime module TypeScriptToLua leaves to `require`
+check(shared_types_.spun(2, grip.plain()).turns === 2, 'spun')

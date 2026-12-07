@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use mlua::{Lua, Table, Value};
+use mlua::{AnyUserData, Either, Lua, Table, Value};
 
 use crate::convert::FromLuaArg;
 use crate::ir::{Ir, Module, ModuleKind, Param};
@@ -54,45 +54,149 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
             }
         }
     }
-    let require = lua.create_function(move |_, name: String| {
-        required
-            .get(name.as_str())
-            .cloned()
-            .ok_or_else(|| mlua::Error::runtime(format!("no module named \"{name}\"")))
+    // raises a name it does not know as a string, as every function mlua-ir makes raises what it refuses
+    let require = crate::raise::function(lua, 1, move |lua, args: mlua::MultiValue| {
+        let name: String = arg(lua, args.into_iter().next(), "require", 1)?;
+        let module = required.get(name.as_str()).cloned();
+        let module = module.ok_or_else(|| crate::raise::refuse(format!("no module named \"{name}\"")))?;
+        Ok(mlua::MultiValue::from_vec(vec![Value::Table(module)]))
     })?;
     globals.raw_set("require", require)?;
     Ok(())
 }
 
-/// Reads argument `index` (`name`) of `op`; a value the declarations would refuse is raised, naming it.
-pub fn arg<T: FromLuaArg>(lua: &Lua, value: Option<Value>, op: &str, index: usize, name: &str) -> mlua::Result<T> {
-    T::from_lua_arg(value.unwrap_or(Value::Nil), lua)
-        .map_err(|reason| mlua::Error::runtime(format!("{op}: argument #{index} '{name}': {reason}")))
-}
-
-/// An async method's `self`, the first argument: refused as mlua refuses a synchronous method's
-/// (`bad argument `self` to `Type.method``), when it is missing or not a `T`.
-#[doc(hidden)]
-// mlua's error holds its cause in an `Arc` whether or not the error is `Send` (it is without mlua's `send`).
-#[allow(clippy::arc_with_non_send_sync)]
-pub fn this<T: 'static>(lua: &Lua, value: Option<Value>, method: &str) -> mlua::Result<mlua::UserDataRef<T>> {
-    mlua::FromLua::from_lua(value.unwrap_or(Value::Nil), lua).map_err(|cause| mlua::Error::BadArgument {
-        to: Some(method.to_owned()),
-        pos: 1,
-        name: Some("self".to_owned()),
-        cause: std::sync::Arc::new(cause),
-    })
-}
-
-/// Refuses arguments past the last parameter (Lua would drop them silently).
-pub fn no_more_args(mut rest: impl Iterator<Item = Value>, op: &str, taken: usize) -> mlua::Result<()> {
-    match rest.next() {
-        None => Ok(()),
-        Some(_) => Err(mlua::Error::runtime(format!(
-            "{op}: takes {taken} argument{}, got more",
-            if taken == 1 { "" } else { "s" }
-        ))),
+/// The refusal of argument `index` of the function `function`, worded as Luau words it (`luaL_typeerror`): `invalid
+/// argument #2 to 'pad' (whole number from 0 to 4294967295 expected, got -1)`, or, when the script passed nothing,
+/// `missing argument #2 to 'pad' (whole number from 0 to 4294967295 expected)`.
+fn refused(function: &str, index: usize, reason: &str, absent: bool) -> mlua::Error {
+    // what a script that passed nothing is told: every way it could have been right was "expected, got nil"
+    let wanted: Option<Vec<&str>> = absent.then(|| reason.split("; or ").map(|r| r.strip_suffix(", got nil")).collect()).flatten();
+    match wanted {
+        Some(what) => crate::raise::refuse(format!("missing argument #{index} to '{function}' ({})", what.join("; or "))),
+        None => crate::raise::refuse(format!("invalid argument #{index} to '{function}' ({reason})")),
     }
+}
+
+/// Reads argument `index` of the function `function` (its name without the module: `pad`); a value the declarations
+/// would refuse is refused as Luau words it, and raised as a string.
+pub fn arg<T: FromLuaArg>(lua: &Lua, value: Option<Value>, function: &str, index: usize) -> mlua::Result<T> {
+    let absent = value.is_none();
+    T::from_lua_arg(value.unwrap_or(Value::Nil), lua).map_err(|reason| refused(function, index, &reason, absent))
+}
+
+/// The `self` of a method, the first argument: refused as Luau words it (`invalid argument #1 to 'add' (Counter
+/// expected, got nil)`) when it is missing or not a `T`, and when another call is using it (`invalid argument #1 to
+/// 'add' (Counter is already in use)`). For an async method, which holds `self` while it waits.
+#[doc(hidden)]
+pub fn this<T: 'static>(
+    lua: &Lua,
+    value: Option<Value>,
+    function: &str,
+    type_name: &str,
+) -> mlua::Result<mlua::UserDataRef<T>> {
+    match value {
+        Some(Value::UserData(userdata)) if userdata.is::<T>() => {
+            mlua::FromLua::from_lua(Value::UserData(userdata), lua).map_err(|e| in_use(e, function, type_name))
+        }
+        Some(other) => Err(not_userdata(&other, false, function, type_name)),
+        None => Err(refused(function, 1, &format!("{type_name} expected, got nil"), true)),
+    }
+}
+
+/// The `self` of a synchronous method as mlua reads it: borrowed straight from the stack when it is a `T` that no
+/// other call holds (the common case, and what mlua's own methods do), and as the value it is otherwise.
+#[doc(hidden)]
+pub type ThisRef<T> = Either<mlua::UserDataRef<T>, Value>;
+
+/// [`ThisRef`] for a method that takes `&mut self`.
+#[doc(hidden)]
+pub type ThisMut<T> = Either<mlua::UserDataRefMut<T>, Value>;
+
+/// Runs a synchronous method's body with `self` borrowed. A `self` mlua could not borrow straight away is borrowed
+/// in place (a userdata a host made inside `Lua::scope`), or refused as Luau words a refused argument: missing
+/// (`missing argument #1 to 'add' (Counter expected)`; a `nil` with nothing after it reads the same, as mlua
+/// cannot tell the two apart), of another type (`invalid argument #1 to 'add' (Counter expected, got Bag)`), or in
+/// use by another call (`invalid argument #1 to 'add' (Counter is already in use)`). `nothing_follows` says no
+/// argument came after it.
+#[doc(hidden)]
+pub fn with_this<T: 'static, R>(
+    this: ThisRef<T>,
+    nothing_follows: bool,
+    function: &str,
+    type_name: &str,
+    body: impl FnOnce(&T) -> mlua::Result<R>,
+) -> mlua::Result<R> {
+    match this {
+        Either::Left(this) => body(&this),
+        Either::Right(Value::UserData(this)) => {
+            this.borrow_scoped::<T, _>(body).map_err(|e| not_this(e, &this, function, type_name))?
+        }
+        Either::Right(other) => Err(not_userdata(&other, nothing_follows, function, type_name)),
+    }
+}
+
+/// [`with_this`] for a method that takes `&mut self`.
+#[doc(hidden)]
+pub fn with_this_mut<T: 'static, R>(
+    this: ThisMut<T>,
+    nothing_follows: bool,
+    function: &str,
+    type_name: &str,
+    body: impl FnOnce(&mut T) -> mlua::Result<R>,
+) -> mlua::Result<R> {
+    match this {
+        Either::Left(mut this) => body(&mut this),
+        Either::Right(Value::UserData(this)) => {
+            this.borrow_mut_scoped::<T, _>(body).map_err(|e| not_this(e, &this, function, type_name))?
+        }
+        Either::Right(other) => Err(not_userdata(&other, nothing_follows, function, type_name)),
+    }
+}
+
+/// A `self` that is not a userdata at all.
+fn not_userdata(value: &Value, nothing_follows: bool, function: &str, type_name: &str) -> mlua::Error {
+    if value.is_nil() && nothing_follows {
+        refused(function, 1, &format!("{type_name} expected, got nil"), true)
+    } else {
+        refused(function, 1, &crate::convert::expected(type_name, value), false)
+    }
+}
+
+/// Why a userdata could not be borrowed as `self`, as Luau words a refused argument: it is another type (or one a
+/// scope has ended), or another call is using it. Any other error as it is.
+fn not_this(error: mlua::Error, this: &AnyUserData, function: &str, type_name: &str) -> mlua::Error {
+    match error {
+        mlua::Error::UserDataTypeMismatch | mlua::Error::UserDataDestructed => {
+            refused(function, 1, &crate::convert::expected(type_name, &Value::UserData(this.clone())), false)
+        }
+        other => in_use(other, function, type_name),
+    }
+}
+
+/// A `self` that could not be borrowed because another call is using it, as Luau words a refused argument; any
+/// other error as it is.
+fn in_use(error: mlua::Error, function: &str, type_name: &str) -> mlua::Error {
+    match error {
+        mlua::Error::UserDataBorrowError | mlua::Error::UserDataBorrowMutError => {
+            refused(function, 1, &format!("{type_name} is already in use"), false)
+        }
+        // Unreachable: a userdata checked to be a `T` (or refused by `not_this` when it is not, or is destroyed) fails
+        // to borrow only because another call holds it.
+        other => other,
+    }
+}
+
+/// Refuses arguments past the last parameter (Lua would drop them silently). The function takes `taken`
+/// parameters, the first of them argument `first` (2 for a method: `self` is 1).
+pub fn no_more_args(rest: impl Iterator<Item = Value>, function: &str, taken: usize, first: usize) -> mlua::Result<()> {
+    let extra = rest.count();
+    if extra == 0 {
+        return Ok(());
+    }
+    Err(crate::raise::refuse(format!(
+        "invalid argument #{} to '{function}' (too many arguments: it takes {taken})",
+        taken + first
+    )))
 }
 
 /// A parameter's IR; `callback_names` are the names a `Callback<fn(name: T) -> R>` parameter's signature gives.
@@ -102,20 +206,17 @@ pub fn param<T: Shape>(reg: &mut Registry, name: &str, callback_names: &[&str]) 
     Param { name: name.to_owned(), ty, optional: T::OPTIONAL_PARAM, variadic: T::VARIADIC }
 }
 
-/// Reads every remaining argument as the variadic last parameter `name` of `op`, starting at `index`. `nil`s are
+/// Reads every remaining argument as the variadic last parameter of `function`, starting at `index`. `nil`s are
 /// kept: `f(1, nil)` passes two, which a list cannot carry.
 pub fn rest<T: FromLuaArg>(
     lua: &Lua,
     rest: impl Iterator<Item = Value>,
-    op: &str,
+    function: &str,
     index: usize,
-    name: &str,
 ) -> mlua::Result<crate::Variadic<T>> {
     rest.enumerate()
         .map(|(i, value)| {
-            T::from_lua_arg(value, lua).map_err(|reason| {
-                mlua::Error::runtime(format!("{op}: argument #{} '{name}': {reason}", index + i))
-            })
+            T::from_lua_arg(value, lua).map_err(|reason| refused(function, index + i, &reason, false))
         })
         .collect::<mlua::Result<Vec<T>>>()
         .map(crate::Variadic)

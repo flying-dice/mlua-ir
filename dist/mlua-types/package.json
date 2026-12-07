@@ -3,7 +3,8 @@
   "files": [
     "index.d.ts",
     "types.d.luau",
-    "schema.json"
+    "schema.json",
+    "definitions"
   ],
   "name": "mlua-types",
   "peerDependencies": {

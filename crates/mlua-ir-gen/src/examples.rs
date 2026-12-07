@@ -33,8 +33,9 @@ pub fn examples(ir: &Ir) -> Vec<Example> {
     for m in &ir.modules {
         let prelude = match m.kind {
             ModuleKind::Require => {
-                // the last part of the name: `std:blob` and `@neoc/blob` are both `blob`
-                let short = m.name.rsplit([':', '/']).next().unwrap_or(&m.name).trim_start_matches('@');
+                // the last part of the name, as an identifier: `std:blob` and `@neoc/blob` are both `blob`, and
+                // `@demo/shout.v2` is `shout_v2`, as its definitions file calls it
+                let short = mlua_ir::ir::module_prefix(m.name.rsplit([':', '/']).next().unwrap_or(&m.name));
                 format!("--!strict\nlocal {short} = require(\"{}\")\n", m.name)
             }
             ModuleKind::Globals => "--!strict\n".to_owned(),

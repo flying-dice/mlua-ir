@@ -1,0 +1,1 @@
+-- Read with one globals definitions file and nothing else (tools/check.sh): the file must define every type it names.

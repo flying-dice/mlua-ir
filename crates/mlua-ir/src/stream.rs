@@ -92,10 +92,11 @@ impl<T: IntoLuaRet + MaybeSend + 'static, E: LuaError + MaybeSend> IntoLuaRet fo
 
 /// The next item: `Ok(Some)`, `Ok(None)` at the end or once closed, or the stream's error.
 ///
-/// One read at a time: a second read while one waits is refused ("the stream is already being read"). A read
+/// One read at a time: a second read while one waits is refused, as Luau words a refused argument (`busy`, from the
+/// caller: `invalid argument #1 to 'next' (Stream is already being read)`). A read
 /// cancelled while it waits leaves the stream as it was. Once `close` is called, a pending read answers the end
 /// promptly and no further item is ever given, even one the producer completes at the same moment.
-async fn advance<T, E>(shared: &Shared<T, E>) -> Result<Option<Result<T, E>>, mlua::Error> {
+async fn advance<T, E>(shared: &Shared<T, E>, busy: &'static str) -> Result<Option<Result<T, E>>, mlua::Error> {
     if shared.closed.load(Ordering::SeqCst) {
         // A read cancelled after `close` but before it woke left the stream in place: drop it (and its producer).
         if let Some(mut stream) = shared.stream.try_lock() {
@@ -104,7 +105,7 @@ async fn advance<T, E>(shared: &Shared<T, E>) -> Result<Option<Result<T, E>>, ml
         return Ok(None);
     }
     let Some(guard) = shared.stream.try_lock() else {
-        return Err(mlua::Error::runtime("the stream is already being read"));
+        return Err(crate::raise::refuse(busy.to_owned()));
     };
     // However this read ends — answered, or cancelled while it waits — a stream closed meanwhile is dropped as the
     // read lets go of it, so a cancelled read never keeps a closed stream's producer alive.
@@ -164,11 +165,17 @@ impl<T, E> Drop for DropIfClosed<'_, T, E> {
 async fn wait_for_next<T: MaybeSend + 'static, E: MaybeSend + 'static>(
     op: &'static str,
     name: &'static str,
+    busy: &'static str,
     shared: Arc<Shared<T, E>>,
 ) -> mlua::Result<Option<Result<T, E>>> {
     let call = crate::host::Call { module: None, name, op, hint: None };
-    crate::host::call_async(&call, async move { advance(&shared).await }).await?
+    crate::host::call_async(&call, async move { advance(&shared, busy).await }).await?
 }
+
+/// What a second read is told while one waits: by `next`, whose `self` is the stream, and by an `items` iterator,
+/// which is called with no arguments of its own.
+const NEXT_BUSY: &str = "invalid argument #1 to 'next' (Stream is already being read)";
+const ITEMS_BUSY: &str = "Stream is already being read";
 
 /// What a host is told when it makes `Stream:next` (once per stream type, when its first value reaches a script).
 const NEXT: crate::host::Call = crate::host::Call { module: None, name: "Stream:next", op: "Stream:next", hint: None };
@@ -181,7 +188,7 @@ impl<T: IntoLuaRet + MaybeSend + 'static, E: LuaError + MaybeSend> Stream<T, E> 
     fn next_fn() -> crate::AsyncFn {
         Box::new(|lua: Lua, mut args: MultiValue| -> crate::AsyncReturn {
             Box::pin(async move {
-                let this = crate::runtime::this::<Self>(&lua, args.pop_front(), NEXT.name)?;
+                let this = crate::runtime::this::<Self>(&lua, args.pop_front(), "next", "Stream")?;
                 // Any further arguments are unused: drop them before the wait, so a pending read keeps nothing of the
                 // caller's reachable (a coroutine passed along and then abandoned must stay collectable).
                 drop(args);
@@ -191,7 +198,7 @@ impl<T: IntoLuaRet + MaybeSend + 'static, E: LuaError + MaybeSend> Stream<T, E> 
                 // Hold the state weakly across the wait: a pending `next` must not keep a dropped engine alive.
                 let weak = lua.weak();
                 drop(lua);
-                let item = wait_for_next(op, NEXT.name, shared).await?;
+                let item = wait_for_next(op, NEXT.name, NEXT_BUSY, shared).await?;
                 let lua = weak.upgrade();
                 Ok(match item {
                     Some(Ok(item)) => MultiValue::from_vec(vec![item.into_lua_ret(&lua, op)?, Value::Nil]),
@@ -209,7 +216,7 @@ impl<T: IntoLuaRet + MaybeSend + 'static, E: LuaError + MaybeSend> Stream<T, E> 
             Box::pin(async move {
                 let weak = lua.weak();
                 drop(lua);
-                let item = wait_for_next(op, ITEMS.name, shared).await?;
+                let item = wait_for_next(op, ITEMS.name, ITEMS_BUSY, shared).await?;
                 let lua = weak.upgrade();
                 let value = match item {
                     Some(Ok(item)) => item.into_lua_ret(&lua, op)?,
@@ -225,26 +232,30 @@ impl<T: IntoLuaRet + MaybeSend + 'static, E: LuaError + MaybeSend> Stream<T, E> 
 /// `next` and `items` are made by the host ([`Host::async_function`](crate::Host::async_function)), as every other
 /// async function and method is, never by mlua's `add_async_method` or `create_async_function`: so the host decides
 /// how a read waits (a scheduler's leaf; a cancelled task dropping its read at once), and a script that shadowed
-/// `coroutine` before its first stream cannot break them. `next` goes into an `__index` table, which mlua fills with
-/// the synchronous methods when it makes the metatable.
+/// `coroutine` before its first stream cannot break them. The methods go into an `__index` table, which mlua fills
+/// with nothing else (a stream has no fields): `items` and `close` are functions that raise what they refuse, as
+/// every function is ([`crate::raise`]).
 impl<T: IntoLuaRet + MaybeSend + 'static, E: LuaError + MaybeSend> UserData for Stream<T, E> {
     fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
         fields.add_meta_field_with("__index", |lua: &Lua| {
             let index = lua.create_table()?;
-            index.raw_set("next", crate::host::async_function(lua, &NEXT, Self::next_fn())?)?;
+            index.raw_set("next", crate::host::async_function(lua, &NEXT, 2, Self::next_fn())?)?;
+            let items = crate::raise::function(lua, 1, |lua, mut args: MultiValue| {
+                let this = crate::runtime::this::<Self>(lua, args.pop_front(), "items", "Stream")?;
+                let items = crate::host::async_function(lua, &ITEMS, 1, Self::items_fn(this.op, this.shared.clone()))?;
+                Ok(MultiValue::from_vec(vec![Value::Function(items)]))
+            })?;
+            index.raw_set("items", items)?;
+            let close = crate::raise::function(lua, 0, |lua, mut args: MultiValue| {
+                crate::runtime::this::<Self>(lua, args.pop_front(), "close", "Stream")?.shared.close();
+                Ok(MultiValue::new())
+            })?;
+            index.raw_set("close", close)?;
             Ok(index)
         });
     }
 
-    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_method("items", |lua, this, ()| {
-            crate::host::async_function(lua, &ITEMS, Self::items_fn(this.op, this.shared.clone()))
-        });
-        methods.add_method("close", |_, this, ()| {
-            this.shared.close();
-            Ok(())
-        });
-    }
+    fn add_methods<M: UserDataMethods<Self>>(_: &mut M) {}
 }
 
 #[cfg(test)]
@@ -296,7 +307,7 @@ mod tests {
     }
 
     fn read(shared: &Shared<i32, String>) -> Read<'_> {
-        Box::pin(advance(shared))
+        Box::pin(advance(shared, NEXT_BUSY))
     }
 
     #[test]
@@ -363,7 +374,7 @@ mod tests {
         let mut first = read(&shared);
         assert!(poll(&mut first, waker).is_pending());
         match poll(&mut read(&shared), waker) {
-            Poll::Ready(Err(e)) => assert!(e.to_string().contains("already being read"), "{e}"),
+            Poll::Ready(Err(e)) => assert_eq!(e.to_string(), NEXT_BUSY),
             _ => panic!("a concurrent read must be refused"),
         }
     }

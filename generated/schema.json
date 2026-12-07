@@ -41,6 +41,216 @@
       ]
     },
     {
+      "name": "@demo/ping",
+      "kind": "require",
+      "doc": null,
+      "functions": [
+        {
+          "name": "hit",
+          "doc": "The paddle once it has hit `ball`: twice as strong as the ball was fast.\n\n```luau\nlocal paddle = ping.hit({ speed = 2 })\nassert(paddle.strength == 4 and paddle.last ~= nil and paddle.last.speed == 2)\n```",
+          "params": [
+            {
+              "name": "ball",
+              "ty": {
+                "kind": "named",
+                "name": "demo_pong_Ball"
+              },
+              "optional": false
+            }
+          ],
+          "returns": {
+            "kind": "one",
+            "ty": {
+              "kind": "named",
+              "name": "demo_ping_Paddle"
+            }
+          },
+          "raises": null,
+          "is_async": false
+        }
+      ],
+      "constants": [],
+      "objects": []
+    },
+    {
+      "name": "@demo/pong",
+      "kind": "require",
+      "doc": null,
+      "functions": [
+        {
+          "name": "bounce",
+          "doc": "The ball once `paddle` has hit it: as fast as the paddle is strong.",
+          "params": [
+            {
+              "name": "paddle",
+              "ty": {
+                "kind": "named",
+                "name": "demo_ping_Paddle"
+              },
+              "optional": false
+            }
+          ],
+          "returns": {
+            "kind": "one",
+            "ty": {
+              "kind": "named",
+              "name": "demo_pong_Ball"
+            }
+          },
+          "raises": null,
+          "is_async": false
+        },
+        {
+          "name": "spin",
+          "doc": "The spin `paddle` puts on a ball: a turn a second for each unit of strength. Its type is one of\n`@shared/types`, whose file pong's requires as `shared_types`: the shared file of ping's and pong's types is\nrequired under another name.",
+          "params": [
+            {
+              "name": "paddle",
+              "ty": {
+                "kind": "named",
+                "name": "demo_ping_Paddle"
+              },
+              "optional": false
+            }
+          ],
+          "returns": {
+            "kind": "one",
+            "ty": {
+              "kind": "named",
+              "name": "shared_types_Spin"
+            }
+          },
+          "raises": null,
+          "is_async": false
+        }
+      ],
+      "constants": [],
+      "objects": []
+    },
+    {
+      "name": "@demo/shared_types_",
+      "kind": "require",
+      "doc": null,
+      "functions": [
+        {
+          "name": "spun",
+          "doc": "The spin a ball gets at `speed` from a paddle of `grip`: a turn a second for each unit of both.",
+          "params": [
+            {
+              "name": "speed",
+              "ty": {
+                "kind": "number"
+              },
+              "optional": false
+            },
+            {
+              "name": "grip",
+              "ty": {
+                "kind": "named",
+                "name": "module_Grip"
+              },
+              "optional": false
+            }
+          ],
+          "returns": {
+            "kind": "one",
+            "ty": {
+              "kind": "named",
+              "name": "shared_types_Spin"
+            }
+          },
+          "raises": null,
+          "is_async": false
+        }
+      ],
+      "constants": [],
+      "objects": []
+    },
+    {
+      "name": "@demo/shout.v2",
+      "kind": "require",
+      "doc": null,
+      "functions": [
+        {
+          "name": "shout",
+          "doc": "`error`, shouted. The module is `shout_v2` in its definitions file and its examples: its name's last part,\nas an identifier.\n\n```luau\nassert(shout_v2.shout(\"careful\") == \"CAREFUL\")\n```",
+          "params": [
+            {
+              "name": "error",
+              "ty": {
+                "kind": "string"
+              },
+              "optional": false
+            }
+          ],
+          "returns": {
+            "kind": "one",
+            "ty": {
+              "kind": "string"
+            }
+          },
+          "raises": null,
+          "is_async": false
+        }
+      ],
+      "constants": [],
+      "objects": []
+    },
+    {
+      "name": "@shared/types",
+      "kind": "require",
+      "doc": null,
+      "functions": [
+        {
+          "name": "none",
+          "doc": "No spin at all.",
+          "params": [],
+          "returns": {
+            "kind": "one",
+            "ty": {
+              "kind": "named",
+              "name": "shared_types_Spin"
+            }
+          },
+          "raises": null,
+          "is_async": false
+        }
+      ],
+      "constants": [],
+      "objects": []
+    },
+    {
+      "name": "edges",
+      "kind": "globals",
+      "doc": null,
+      "functions": [
+        {
+          "name": "serve",
+          "doc": "A ball served at `speed`.\n\n```luau\nassert(serve(5).speed == 5)\n```",
+          "params": [
+            {
+              "name": "speed",
+              "ty": {
+                "kind": "number"
+              },
+              "optional": false
+            }
+          ],
+          "returns": {
+            "kind": "one",
+            "ty": {
+              "kind": "named",
+              "name": "demo_pong_Ball"
+            }
+          },
+          "raises": null,
+          "is_async": false
+        }
+      ],
+      "constants": [],
+      "objects": []
+    },
+    {
       "name": "globals",
       "kind": "globals",
       "doc": null,
@@ -150,6 +360,29 @@
             "kind": "one",
             "ty": {
               "kind": "string"
+            }
+          },
+          "raises": null,
+          "is_async": false
+        }
+      ],
+      "constants": [],
+      "objects": []
+    },
+    {
+      "name": "module",
+      "kind": "require",
+      "doc": null,
+      "functions": [
+        {
+          "name": "plain",
+          "doc": "The grip of a paddle that holds a ball as it comes.",
+          "params": [],
+          "returns": {
+            "kind": "one",
+            "ty": {
+              "kind": "named",
+              "name": "module_Grip"
             }
           },
           "raises": null,
@@ -1452,7 +1685,7 @@
         "statics": [
           {
             "name": "new",
-            "doc": "A tally at 0.\n\n```luau\nlocal tally = greet.Tally.new()\nassert(tally:add() == 1 and typeof(tally) == \"demo_greet_Tally\")\n```",
+            "doc": "A tally at 0.\n\n```luau\nlocal tally = greet.Tally.new()\nassert(tally:add() == 1 and tally.count == 1)\n```",
             "params": [],
             "returns": {
               "kind": "one",
@@ -1463,6 +1696,61 @@
             },
             "raises": null,
             "is_async": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "demo_ping_Paddle",
+      "short_name": "Paddle",
+      "module": "@demo/ping",
+      "rust": "mlua_ir_demo::s21_definition_edges::ping::Paddle",
+      "doc": "A paddle, and the ball it last hit.",
+      "body": {
+        "kind": "record",
+        "fields": [
+          {
+            "name": "strength",
+            "doc": "How hard it hits.",
+            "ty": {
+              "kind": "number"
+            },
+            "default": null,
+            "readonly": false
+          },
+          {
+            "name": "last",
+            "doc": "The ball it last hit.",
+            "ty": {
+              "kind": "optional",
+              "inner": {
+                "kind": "named",
+                "name": "demo_pong_Ball"
+              }
+            },
+            "default": null,
+            "readonly": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "demo_pong_Ball",
+      "short_name": "Ball",
+      "module": "@demo/pong",
+      "rust": "mlua_ir_demo::s21_definition_edges::pong::Ball",
+      "doc": "A ball in play.",
+      "body": {
+        "kind": "record",
+        "fields": [
+          {
+            "name": "speed",
+            "doc": "How fast it goes.",
+            "ty": {
+              "kind": "number"
+            },
+            "default": null,
+            "readonly": false
           }
         ]
       }
@@ -1521,6 +1809,48 @@
             "doc": "The call that failed (`std:fs.read`).",
             "ty": {
               "kind": "string"
+            },
+            "default": null,
+            "readonly": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "module_Grip",
+      "short_name": "Grip",
+      "module": "module",
+      "rust": "mlua_ir_demo::s21_definition_edges::grip::Grip",
+      "doc": "How well a paddle holds a ball.",
+      "body": {
+        "kind": "record",
+        "fields": [
+          {
+            "name": "factor",
+            "doc": "What the speed is multiplied by.",
+            "ty": {
+              "kind": "number"
+            },
+            "default": null,
+            "readonly": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "shared_types_Spin",
+      "short_name": "Spin",
+      "module": "@shared/types",
+      "rust": "mlua_ir_demo::s21_definition_edges::shared_types::Spin",
+      "doc": "How a ball spins.",
+      "body": {
+        "kind": "record",
+        "fields": [
+          {
+            "name": "turns",
+            "doc": "Turns a second.",
+            "ty": {
+              "kind": "number"
             },
             "default": null,
             "readonly": false

@@ -5,13 +5,16 @@
 
 use std::marker::PhantomData;
 
-use mlua::{Function, Lua, MultiValue, Value, WeakLua};
+use mlua::{Function, Lua, Value, WeakLua};
 
 use crate::convert::{FromLuaArg, IntoLuaRet, expected};
 use crate::ir::{Param, Returns, Ty};
 use crate::registry::Registry;
 use crate::shape::Shape;
 
+/// A script's function and its state. Dropping one touches neither the state nor its registry: a callback a module
+/// keeps in an object is dropped by the collector, when nothing may call into the state. What a callback raised and
+/// the module dropped is let go of when the mlua-ir function whose call dropped it returns (see [`crate::raise`]).
 pub struct Callback<F> {
     func: Function,
     lua: WeakLua,
@@ -67,20 +70,28 @@ macro_rules! callback_arity {
         impl<$($a,)* R> FromLuaArg for Callback<fn($($a),*) -> R> {
             fn from_lua_arg(value: Value, lua: &Lua) -> Result<Self, String> {
                 match value {
-                    Value::Function(func) => Ok(Callback { func, lua: lua.weak(), _signature: PhantomData }),
-                    other => Err(expected("a function", &other)),
+                    Value::Function(func) => Ok(Callback {
+                        func,
+                        lua: lua.weak(),
+                        _signature: PhantomData,
+                    }),
+                    other => Err(expected("function", &other)),
                 }
             }
         }
 
         impl<$($a: IntoLuaRet,)* R: FromLuaArg> Callback<fn($($a),*) -> R> {
-            /// Calls the script's function. What it raises comes back as the error.
+            /// Calls the script's function. What it raises comes back as the error, and an mlua-ir function that
+            /// passes the error on (`Result<T, mlua::Error>`) raises it again unchanged: the script's string, the
+            /// script's table. A value of the wrong kind returned is refused, as Luau words a refused value
+            /// (`invalid value returned by callback (string expected, got number)`).
             #[allow(non_snake_case, clippy::too_many_arguments)]
             pub fn call(&self, $($a: $a),*) -> mlua::Result<R> {
                 let lua = self.lua.upgrade();
-                let args = MultiValue::from_vec(vec![$($a.into_lua_ret(&lua, "callback")?),*]);
-                let value: Value = self.func.call(args)?;
-                R::from_lua_arg(value, &lua).map_err(|e| mlua::Error::runtime(format!("the callback returned {e}")))
+                let args = vec![$($a.into_lua_ret(&lua, "callback")?),*];
+                let value = crate::raise::call_script(&lua, &self.func, args)?;
+                R::from_lua_arg(value, &lua)
+                    .map_err(|e| crate::raise::refuse(format!("invalid value returned by callback ({e})")))
             }
         }
     };

@@ -23,7 +23,7 @@
 
 use std::any::Any;
 use std::future::Future;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use mlua::{Function, Lua, MultiValue};
 
@@ -103,9 +103,51 @@ pub trait Host: Send + Sync + 'static {
     /// }
     /// ```
     ///
-    /// It may also wrap `f` (a leaf rule, a scheduler's own yield) before it makes the function.
+    /// It may also wrap `f` (a leaf rule, a scheduler's own yield) before it makes the function. What `f` returns
+    /// is the results, or a mark and the value to raise that the wrapper reads: pass the values on as they are.
+    /// mlua-ir wraps the function this returns itself.
     fn async_function(&self, lua: &Lua, _call: &Call, f: AsyncFn) -> mlua::Result<Function> {
         lua.create_async_function(f)
+    }
+
+    /// A built-in Lua function as it was before any script ran: `error`, which mlua-ir raises with, and `pcall`,
+    /// which it calls a script's callback through. mlua-ir wraps every function a script calls in a few lines of
+    /// Luau that raise what the function reports (a wrong argument as a string worded as Luau words it, a module's
+    /// raised error as a table: an error mlua returns from Rust would reach the script as an error object), and
+    /// catches what a callback raises so that it passes on unchanged. It asks for each once per Lua state, when the
+    /// first function is made.
+    ///
+    /// The default is the global of that name as it is then, if it is still the built-in: a C function of that name
+    /// (or, for `pcall`, with no name, as mlua's own is). A script that replaced it first (`error = function() end`)
+    /// makes the module fail to install instead of making every wrong call succeed. A host whose scripts can change
+    /// their globals returns the built-ins it kept from before any script ran.
+    fn built_in(&self, lua: &Lua, name: &str) -> mlua::Result<Function> {
+        global_built_in(lua, name)
+    }
+}
+
+/// The global `name`, if it is still the built-in: a C function that Luau names `name` (Luau's base library names
+/// each of its functions). mlua's own `pcall` (an option of mlua's) has no name, so a nameless C function passes
+/// for `pcall`. A Luau function, or a C function of another name, does not: a script made it, or put it there.
+fn global_built_in(lua: &Lua, name: &str) -> mlua::Result<Function> {
+    let not_built_in = || {
+        mlua::Error::runtime(format!(
+            "mlua-ir needs the built-in `{name}`, and the global `{name}` is not it: a host gives the one it kept \
+             (`Host::built_in`)"
+        ))
+    };
+    let Ok(Some(function)) = lua.globals().raw_get::<Option<Function>>(name) else { return Err(not_built_in()) };
+    let info = function.info();
+    let named = info.name.as_deref() == Some(name) || (name == "pcall" && info.name.is_none());
+    if info.what == "C" && named { Ok(function) } else { Err(not_built_in()) }
+}
+
+/// A built-in mlua-ir raises or catches with: the host's ([`Host::built_in`]), else the global, if it is still the
+/// built-in.
+pub(crate) fn built_in(lua: &Lua, name: &str) -> mlua::Result<Function> {
+    match HOST.get() {
+        Some(host) => host.built_in(lua, name),
+        None => global_built_in(lua, name),
     }
 }
 
@@ -117,13 +159,33 @@ pub fn set_host(host: impl Host) -> bool {
 }
 
 /// Makes an async function's Lua function: by the host when there is one ([`Host::async_function`]), by mlua
-/// otherwise.
+/// otherwise, and wrapped as every function is (see [`Host::built_in`]); it returns `results` results.
+///
+/// What the host is given returns the results, or, when the call fails with what the wrapper raises, a mark the
+/// wrapper knows and the value to raise. A host passes the values on as they are; the wrapper is made here.
 #[doc(hidden)]
-pub fn async_function(lua: &Lua, call: &Call, f: AsyncFn) -> mlua::Result<Function> {
-    match HOST.get() {
+pub fn async_function(lua: &Lua, call: &Call, results: usize, f: AsyncFn) -> mlua::Result<Function> {
+    let f = reporting(f, crate::raise::expiry(lua)?);
+    let made = match HOST.get() {
         Some(host) => host.async_function(lua, call, f),
         None => lua.create_async_function(f),
-    }
+    }?;
+    crate::raise::raising(lua, made, results)
+}
+
+/// `f`, its outcome reported for the wrapper that raises ([`crate::raise::finish`]).
+fn reporting(f: AsyncFn, expiry: Arc<crate::raise::Expiry>) -> AsyncFn {
+    Box::new(move |lua: Lua, args: MultiValue| -> AsyncReturn {
+        // not held across the wait: a pending call must not keep a dropped engine alive
+        let weak = lua.weak();
+        let done = f(lua, args);
+        let expiry = Arc::clone(&expiry);
+        Box::pin(async move {
+            let outcome = done.await;
+            let lua = weak.upgrade();
+            crate::raise::finish(&lua, &expiry, outcome)
+        })
+    })
 }
 
 #[doc(hidden)]

@@ -45,7 +45,7 @@ interface demo_greet_TallyStatics {
    *
    * ```luau
    * local tally = greet.Tally.new()
-   * assert(tally:add() == 1 and typeof(tally) == "demo_greet_Tally")
+   * assert(tally:add() == 1 and tally.count == 1)
    * ```
    */
   "new"(this: void): demo_greet_Tally
@@ -66,6 +66,95 @@ declare module "@demo/greet" {
   export type GreetError = demo_greet_GreetError
   export type Tally = demo_greet_Tally
 }
+
+// ===== @demo/ping =====
+
+/** A paddle, and the ball it last hit. */
+interface demo_ping_Paddle {
+  /** How hard it hits. */
+  strength: number
+  /** The ball it last hit. */
+  last?: demo_pong_Ball
+}
+
+declare module "@demo/ping" {
+  /**
+   * The paddle once it has hit `ball`: twice as strong as the ball was fast.
+   *
+   * ```luau
+   * local paddle = ping.hit({ speed = 2 })
+   * assert(paddle.strength == 4 and paddle.last ~= nil and paddle.last.speed == 2)
+   * ```
+   */
+  export function hit(this: void, ball: demo_pong_Ball): demo_ping_Paddle
+  export type Paddle = demo_ping_Paddle
+}
+
+// ===== @demo/pong =====
+
+/** A ball in play. */
+interface demo_pong_Ball {
+  /** How fast it goes. */
+  speed: number
+}
+
+declare module "@demo/pong" {
+  /** The ball once `paddle` has hit it: as fast as the paddle is strong. */
+  export function bounce(this: void, paddle: demo_ping_Paddle): demo_pong_Ball
+  /**
+   * The spin `paddle` puts on a ball: a turn a second for each unit of strength. Its type is one of
+   * `@shared/types`, whose file pong's requires as `shared_types`: the shared file of ping's and pong's types is
+   * required under another name.
+   */
+  export function spin(this: void, paddle: demo_ping_Paddle): shared_types_Spin
+  export type Ball = demo_pong_Ball
+}
+
+// ===== @demo/shared_types_ =====
+
+declare module "@demo/shared_types_" {
+  /** The spin a ball gets at `speed` from a paddle of `grip`: a turn a second for each unit of both. */
+  export function spun(this: void, speed: number, grip: module_Grip): shared_types_Spin
+}
+
+// ===== @demo/shout.v2 =====
+
+declare module "@demo/shout.v2" {
+  /**
+   * `error`, shouted. The module is `shout_v2` in its definitions file and its examples: its name's last part,
+   * as an identifier.
+   *
+   * ```luau
+   * assert(shout_v2.shout("careful") == "CAREFUL")
+   * ```
+   */
+  export function shout(this: void, error: string): string
+}
+
+// ===== @shared/types =====
+
+/** How a ball spins. */
+interface shared_types_Spin {
+  /** Turns a second. */
+  turns: number
+}
+
+declare module "@shared/types" {
+  /** No spin at all. */
+  export function none(this: void): shared_types_Spin
+  export type Spin = shared_types_Spin
+}
+
+// ===== edges =====
+
+/**
+ * A ball served at `speed`.
+ *
+ * ```luau
+ * assert(serve(5).speed == 5)
+ * ```
+ */
+declare function serve(this: void, speed: number): demo_pong_Ball
 
 // ===== globals =====
 
@@ -118,6 +207,20 @@ declare module "lib:json" {
   /** Write plain data as JSON text. */
   export function encode(this: void, value: unknown): string
   export type JsonError = lib_json_JsonError
+}
+
+// ===== module =====
+
+/** How well a paddle holds a ball. */
+interface module_Grip {
+  /** What the speed is multiplied by. */
+  factor: number
+}
+
+declare module "module" {
+  /** The grip of a paddle that holds a ball as it comes. */
+  export function plain(this: void): module_Grip
+  export type Grip = module_Grip
 }
 
 // ===== std:blob =====

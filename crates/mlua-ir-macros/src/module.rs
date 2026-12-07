@@ -84,7 +84,7 @@ pub fn expand(kind: Kind, mut module: ItemMod) -> syn::Result<TokenStream> {
                 let doc = doc_expr(&f.attrs);
                 functions_ir.push(function::ir(&fname, &doc, &sig));
                 let info = function::call_info(module_name.as_deref(), &fname, &op, hint.as_deref());
-                let value = function::lua_function(&quote!(#ident), &info, &sig, &op);
+                let value = function::lua_function(&quote!(#ident), &info, &sig, &op, &fname);
                 functions_install.push(quote! { table.raw_set(#fname, #value)?; });
             }
             Item::Const(c) if matches!(c.vis, Visibility::Public(_)) => {

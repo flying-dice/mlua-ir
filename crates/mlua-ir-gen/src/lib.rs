@@ -2,6 +2,7 @@
 //! work on a `schema.json` written by any other runtime.
 
 mod common;
+pub mod definitions;
 mod diff;
 mod examples;
 pub mod luau;

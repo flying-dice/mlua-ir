@@ -34,7 +34,7 @@ export type demo_greet_TallyStatics = {
 	---
 	--- ```luau
 	--- local tally = greet.Tally.new()
-	--- assert(tally:add() == 1 and typeof(tally) == "demo_greet_Tally")
+	--- assert(tally:add() == 1 and tally.count == 1)
 	--- ```
 	new: () -> demo_greet_Tally,
 }
@@ -50,6 +50,84 @@ export type demo_greet = {
 	--- ```
 	hello: (name: string) -> (string?, demo_greet_GreetError?),
 }
+
+-- ===== @demo/ping =====
+
+--- A paddle, and the ball it last hit.
+export type demo_ping_Paddle = {
+	--- How hard it hits.
+	strength: number,
+	--- The ball it last hit.
+	last: demo_pong_Ball?,
+}
+
+export type demo_ping = {
+	--- The paddle once it has hit `ball`: twice as strong as the ball was fast.
+	---
+	--- ```luau
+	--- local paddle = ping.hit({ speed = 2 })
+	--- assert(paddle.strength == 4 and paddle.last ~= nil and paddle.last.speed == 2)
+	--- ```
+	hit: (ball: demo_pong_Ball) -> demo_ping_Paddle,
+}
+
+-- ===== @demo/pong =====
+
+--- A ball in play.
+export type demo_pong_Ball = {
+	--- How fast it goes.
+	speed: number,
+}
+
+export type demo_pong = {
+	--- The ball once `paddle` has hit it: as fast as the paddle is strong.
+	bounce: (paddle: demo_ping_Paddle) -> demo_pong_Ball,
+	--- The spin `paddle` puts on a ball: a turn a second for each unit of strength. Its type is one of
+	--- `@shared/types`, whose file pong's requires as `shared_types`: the shared file of ping's and pong's types is
+	--- required under another name.
+	spin: (paddle: demo_ping_Paddle) -> shared_types_Spin,
+}
+
+-- ===== @demo/shared_types_ =====
+
+export type demo_shared_types_ = {
+	--- The spin a ball gets at `speed` from a paddle of `grip`: a turn a second for each unit of both.
+	spun: (speed: number, grip: module_Grip) -> shared_types_Spin,
+}
+
+-- ===== @demo/shout.v2 =====
+
+export type demo_shout_v2 = {
+	--- `error`, shouted. The module is `shout_v2` in its definitions file and its examples: its name's last part,
+	--- as an identifier.
+	---
+	--- ```luau
+	--- assert(shout_v2.shout("careful") == "CAREFUL")
+	--- ```
+	shout: (error: string) -> string,
+}
+
+-- ===== @shared/types =====
+
+--- How a ball spins.
+export type shared_types_Spin = {
+	--- Turns a second.
+	turns: number,
+}
+
+export type shared_types = {
+	--- No spin at all.
+	none: () -> shared_types_Spin,
+}
+
+-- ===== edges =====
+
+--- A ball served at `speed`.
+---
+--- ```luau
+--- assert(serve(5).speed == 5)
+--- ```
+declare function serve(speed: number): demo_pong_Ball
 
 -- ===== globals =====
 
@@ -95,6 +173,19 @@ export type lib_json = {
 	identity: (value: any) -> any,
 	--- Write plain data as JSON text.
 	encode: (value: any) -> string,
+}
+
+-- ===== module =====
+
+--- How well a paddle holds a ball.
+export type module_Grip = {
+	--- What the speed is multiplied by.
+	factor: number,
+}
+
+export type module = {
+	--- The grip of a paddle that holds a ball as it comes.
+	plain: () -> module_Grip,
 }
 
 -- ===== std:blob =====
@@ -1370,8 +1461,8 @@ export type vnd_docker_models = {
 	line: (container: vnd_docker_models_ContainerSummary) -> string,
 }
 
-declare require: ((path: "@demo/greet") -> demo_greet)
-	& ((path: "lib:json") -> lib_json)
+declare require: ((path: "lib:json") -> lib_json)
+	& ((path: "module") -> module)
 	& ((path: "std:blob") -> std_blob)
 	& ((path: "std:collections") -> std_collections)
 	& ((path: "std:dir") -> std_dir)
