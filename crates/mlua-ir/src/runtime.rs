@@ -89,15 +89,17 @@ pub fn arg<T: FromLuaArg>(lua: &Lua, value: Option<Value>, function: &str, index
 /// 'add' (Counter is already in use)`). For an async method, which holds `self` while it waits.
 #[doc(hidden)]
 pub fn this<T: 'static>(
-    lua: &Lua,
+    _lua: &Lua, // the generated call passes the state; the borrow needs none
     value: Option<Value>,
     function: &str,
     type_name: &str,
 ) -> mlua::Result<mlua::UserDataRef<T>> {
     match value {
-        Some(Value::UserData(userdata)) if userdata.is::<T>() => {
-            mlua::FromLua::from_lua(Value::UserData(userdata.clone()), lua)
-                .map_err(|e| not_this(e, &userdata, function, type_name))
+        // One borrow, no separate type check before it: a check and a borrow under two lock acquisitions would let
+        // another thread take the receiver between them (mlua's `send`, a host that polls outside the engine lock).
+        // The borrow's own error says which it was: another type, taken, or held by another call.
+        Some(Value::UserData(userdata)) => {
+            userdata.borrow::<T>().map_err(|e| not_this(e, &userdata, function, type_name))
         }
         Some(other) => Err(not_userdata(&other, false, function, type_name)),
         None => Err(refused(function, 1, &format!("{type_name} expected, got nil"), true)),
@@ -176,9 +178,8 @@ fn not_this(error: mlua::Error, this: &AnyUserData, function: &str, type_name: &
 
 /// A `self` that could not be borrowed because another call is using it, as Luau words a refused argument.
 ///
-/// Only a borrow conflict is worded so. Any other error is passed on as it was: with `send` and a host that polls
-/// outside the engine lock, a userdata checked to be a live `T` can still be taken by another thread before the
-/// borrow, and that is not this call's to word as "in use".
+/// Only a borrow conflict is worded so. Any other error (one neither a type nor a destruction, which [`not_this`]
+/// words first) is passed on as it was, not worded as "in use".
 fn in_use(error: mlua::Error, function: &str, type_name: &str) -> mlua::Error {
     match error {
         mlua::Error::UserDataBorrowError | mlua::Error::UserDataBorrowMutError => {
@@ -245,11 +246,34 @@ mod tests {
         assert!(matches!(in_use(mlua::Error::UserDataDestructed, "add", "Counter"), mlua::Error::UserDataDestructed));
     }
 
+    struct Counter;
+
+    fn this_of(lua: &Lua, userdata: &AnyUserData) -> String {
+        match this::<Counter>(lua, Some(Value::UserData(userdata.clone())), "add", "Counter") {
+            Ok(_) => "borrowed".to_string(),
+            Err(error) => error.to_string(),
+        }
+    }
+
     #[test]
-    fn a_receiver_taken_before_the_borrow_is_refused_as_the_wrong_type() {
+    fn a_receiver_is_borrowed_or_refused_by_the_borrow_itself() {
         let lua = Lua::new();
-        let this = lua.create_any_userdata(1_u8).unwrap();
-        let worded = not_this(mlua::Error::UserDataDestructed, &this, "add", "Counter").to_string();
+        let counter = lua.create_any_userdata(Counter).unwrap();
+        assert_eq!(this_of(&lua, &counter), "borrowed");
+
+        // Held by another call.
+        let held = counter.borrow_mut::<Counter>().unwrap();
+        assert!(this_of(&lua, &counter).contains("invalid argument #1 to 'add' (Counter is already in use)"));
+        drop(held);
+
+        // Another type.
+        let other = lua.create_any_userdata(1_u8).unwrap();
+        let worded = this_of(&lua, &other);
+        assert!(worded.contains("invalid argument #1 to 'add' (Counter expected"), "{worded}");
+
+        // Taken (as by another thread between a check and a borrow): refused as no longer a `Counter`, not as in use.
+        counter.take::<Counter>().unwrap();
+        let worded = this_of(&lua, &counter);
         assert!(worded.contains("invalid argument #1 to 'add' (Counter expected"), "{worded}");
     }
 }
