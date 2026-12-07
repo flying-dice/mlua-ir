@@ -120,7 +120,7 @@ native function and the wrapper), and `debug.info(f, "l")` of a function is a li
 `nil` with nothing after it is worded `missing argument #1` even when the script passed the `nil`: mlua reads the
 two alike.
 
-| call | f54e066 (before M4) | 9955222 (M4) | this change | added per call | ratio |
+| call | f54e066 (before M4) | 9955222 (M4) | b115d63 | added per call | ratio |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `noop()` | 24.5 | 77.4 | 39.6 | +15.1 | 1.62 |
 | `add(1, 2)` | 87.2 | 167.7 | 109.4 | +22.2 | 1.25 |
@@ -132,6 +132,29 @@ Nanoseconds per call, release builds, the minimum of 20 alternating runs of a mi
 on one machine under load from other work; the M4 column is from an earlier session of 4 runs. An empty Luau closure
 call measured 11.1 ns in the same runs. What is added is the wrapper's frame: a Luau call that forwards its varargs and
 compares one value. The failure path is cheaper than before M4, because no traceback is built.
+
+The table was measured at b115d63, before the error tracker ([`Expiry`](crates/mlua-ir/src/raise.rs)) came in; the
+wrapper adds +12 to +22 ns per call against a target of at most 30 ns. The tracker adds one relaxed flag read when a
+call returns. Measured at the final M4 revision as instructions retired (`/usr/bin/time -l`, release, median of 5), a
+plain call is about 2,735 instructions, about 10 more than the bookkeeping before M4.
+
+### Known limitation: the registry may hold a dropped error one call longer (`send`)
+
+Under mlua's `send`, with a host whose `Host::async_function` polls the future outside the engine's lock, a sweep of
+the registry (see "What a script's callback raises", above) can be paused between clearing its flag and setting it
+again. If an error that a module kept from a callback is dropped in that gap, a second call that returns in the gap
+finds the flag clear and lets go of nothing, and the first sweep then sets the flag again without having let go of
+the new slot. The value stays in the registry until the next call that returns lets go of it.
+
+- **The bound:** a dropped error is let go of by the third call that returns, never later. Nothing builds up: the
+  flag is set again whenever the sweep counted an error, until its slot is let go of.
+- **The conditions:** mlua's `send`, and an async host that polls outside the engine's lock. Without `send` one thread
+  holds the state, and no sweep is paused in the gap.
+- **No effect on results:** only when the registry lets go of a value that nothing in Rust holds any more changes.
+  The value is collected once the script lets go of it too, one call later in this case.
+
+`an_error_dropped_in_the_gap_of_a_sweep_is_let_go_of_by_the_third_call_at_the_latest` (in `raise.rs`) drives that
+interleaving step by step and fails if the delay ever becomes a leak.
 
 ## Definitions
 

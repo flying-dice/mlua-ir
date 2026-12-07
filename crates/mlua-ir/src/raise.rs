@@ -106,6 +106,19 @@ impl Drop for Alive {
 /// acquires the drop's count), and the sweep let go of it. Each sweep does one or the other, however many run at
 /// once, so the flag is set again until the slot is let go of. A sweep that clears the flag before a keep sets it
 /// erases nothing. The hot read may see the flag a moment late on another thread; the next return sees it.
+///
+/// # A bound, not a guarantee of the next return
+///
+/// A sweep paused between its clear and its re-arm leaves a gap in which the flag is clear while the registry still
+/// holds a value. Mlua's `send` lets that happen when a [`Host::async_function`](crate::Host::async_function) polls
+/// its future outside the engine's lock. If the error the sweep counted is dropped in the gap, its slot is queued
+/// after the sweep let the registry go; a second call that returns in the gap finds the flag clear and sweeps
+/// nothing; the first sweep then sets the flag again (it counted the error) without having let go of the new slot.
+/// The next return that sweeps, the third call to return, lets go of it. So the registry lets go of a dropped error
+/// by the third call that returns at the latest, never later, and nothing builds up: the flag is set again whenever
+/// the count it read was not zero. It changes no result, only when the registry lets go of a value that was already
+/// unreachable from Rust. `an_error_dropped_in_the_gap_of_a_sweep_is_let_go_of_by_the_third_call_at_the_latest`
+/// drives that interleaving and fails if the delay ever becomes a leak.
 #[derive(Debug, Default)]
 pub(crate) struct Expiry {
     /// Set when a script's error is kept; cleared by a sweep, and set again by it while a script's error is left.
@@ -178,7 +191,8 @@ fn script_raised(lua: &Lua, value: Value) -> mlua::Error {
     let text = describe(&value);
     match Expiry::keep(lua, value, text) {
         Ok(raised) => mlua::Error::external(raised),
-        // Unreachable short of the state running out of memory: a registry slot is all this takes.
+        // Unreachable, so not covered: `keep` fails only when the state cannot make a registry slot (out of memory), and
+        // no test can make that one allocation fail. The error is passed on as it is, as any engine error is.
         Err(error) => error,
     }
 }
@@ -489,6 +503,42 @@ mod tests {
                 assert!(kept, "a keep at {point:?} (dropped there: {dropped}) was lost");
             }
         }
+    }
+
+    /// The known limit of the sweep under `send` (see [`Expiry`], "A bound"): a sweep that is paused between its
+    /// clear and its re-arm (a host that polls an async function's future outside the engine's lock) lets a second
+    /// call return without a sweep of its own, and re-arms with the error's slot queued and not let go of. The
+    /// error is let go of by the third call that returns, never later. A change that turns that delay into a leak
+    /// (a re-arm that is lost, a flag left clear) fails here.
+    #[test]
+    fn an_error_dropped_in_the_gap_of_a_sweep_is_let_go_of_by_the_third_call_at_the_latest() {
+        let lua = Lua::new();
+        let tracker = expiry(&lua).expect("the tracker");
+        // a call as mlua-ir makes it: it returns through `finish`, which settles
+        let returns = function(&lua, 0, |_, (): ()| Ok(MultiValue::new())).expect("a function mlua-ir made");
+        lua.globals().set("returns", returns).expect("a global");
+        let call = || lua.load("returns()").exec().expect("a call that returns");
+
+        let (value, weak) = weakly_held(&lua);
+        let raised = Expiry::keep(&lua, value, "kept".into()).expect("the error is kept");
+        assert!(tracker.pending.load(Ordering::SeqCst), "the error was kept and the flag is set");
+
+        let (engine, theirs) = (lua.clone(), Arc::clone(&tracker));
+        // the first call's sweep is paused after it cleared the flag and let the registry go, before it sets the flag
+        // again; in the gap the module drops the error, and a second call returns
+        between(
+            Point::SweepExpired,
+            move || {
+                drop(raised);
+                assert!(!theirs.pending.load(Ordering::SeqCst), "the gap: the flag is clear, so a second call skips its sweep");
+                engine.load("returns()").exec().expect("the second call returns");
+            },
+            call,
+        );
+        // the first sweep finished and set the flag again: it counted the error before it was dropped
+        assert!(tracker.pending.load(Ordering::SeqCst), "the first sweep set the flag again");
+        call(); // the third call: its sweep lets go of the slot
+        assert!(collected(&lua, &weak), "the error is still rooted after the third call: the delay is a leak");
     }
 
     /// Threads installing into one fresh engine at once all capture the one tracker.
