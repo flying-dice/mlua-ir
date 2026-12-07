@@ -1452,7 +1452,7 @@
         "statics": [
           {
             "name": "new",
-            "doc": "A tally at 0.\n\n```luau\nlocal tally = greet.Tally.new()\nassert(tally:add() == 1 and typeof(tally) == \"demo_greet_Tally\")\n```",
+            "doc": "A tally at 0.\n\n```luau\nlocal tally = greet.Tally.new()\nassert(tally:add() == 1 and tally.count == 1)\n```",
             "params": [],
             "returns": {
               "kind": "one",

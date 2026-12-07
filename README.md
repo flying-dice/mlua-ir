@@ -52,10 +52,54 @@ The macros only gather names, docs and signatures. Traits do the typing (`Shape`
 types resolve through generics and through other crates. bollard's Docker models come out as about 47 fully typed
 records, with every enum variant, traced from their serde implementation.
 
-Wrong input is refused at run time with the reason and its location:
-`std:text.pad: argument #2 'width': expected a whole number from 0 to 4294967295, got -1`.
+Wrong input is refused at run time, as a plain string worded the way Luau and Lute word theirs, after the position
+of the script that made the call (`main.luau:3: `):
+`invalid argument #2 to 'pad' (whole number from 0 to 4294967295 expected, got -1)`.
 
 The one escape hatch, `Unknown<Reason>`, won't compile without saying why no shape exists.
+
+## Errors
+
+The house error model, in every module by default (neoc decision 034):
+
+- **Wrong usage raises a string.** A wrong argument, a missing one, one too many, a method called with a dot or on
+  something else: `invalid argument #1 to 'read' (string expected, got nil)`, `missing argument #2 to 'pad' (whole
+  number from 0 to 4294967295 expected)`, `invalid argument #1 to 'add' (Counter expected, got table)`. The wording is
+  `luaL_typeerror`'s, so a script that catches it with `pcall` gets a `string`; mlua's own words (`error converting Lua
+  nil to function`, `bad argument`) never reach it. A method counts `self` as argument 1, as Luau does; a refusal
+  inside the parentheses keeps mlua-ir's detail (`Names: list expected, got string`, ``unknown field `lable` ``).
+- **Bad content returns a typed table.** `Result<T, E>` with `#[derive(LuaError)]` on `E` is `(value, err)`; `err` is
+  `{ kind = "not_found", message = "...", op = "std:fs.read", <the variant's fields> }`, its `tostring` a plain
+  sentence, its kinds a declared union to branch on.
+- **A module that raises its failures** returns `Result<T, Raise<E>>`: it raises that same table (`error(err, 0)`),
+  so `pcall` catches the table, and `Caught::of::<E>()` gives it back typed.
+
+Every function mlua-ir makes is wrapped in a few lines of Luau that raise what the Rust function reports (mlua would
+turn an error returned from Rust into an error object, never a string or a table). The wrapper is made once for each
+Lua state from the state's `error`: a host whose scripts can change their globals gives it the built-in it kept,
+`Host::raise_function`. It costs one extra Luau call per call.
+
+## Definitions
+
+`mlua_ir_gen::definitions::files(&ir)` writes one Lute-style `<module>.luau` per module (neoc decision 035): the
+module's `export type`s under their short names, its table with a stub for each function
+(`error("not implemented")`), `return`. A scoped module is reached through its alias, as Lute's `definitions/` is:
+`@demo/greet` is `demo/greet.luau`, and `.luaurc` (`definitions::luaurc(&ir, ".")`) says `"demo": "./demo"`, so
+luau-lsp types `require("@demo/greet")` directly and a script writes `greet.GreetError`, `greet.Tally`.
+
+```luau
+--!strict
+local greet = require("@demo/greet")
+local text: string?, err: greet.GreetError? = greet.hello("ada")
+```
+
+A userdata is a table type in these files (a module file cannot `declare extern type`), so `typeof(x) == "..."` does
+not narrow a union that holds one. A type another module owns is reached through the path between the two files. A
+globals module is not required, so it stays a declarations file, `<name>.d.luau`.
+
+The single declarations file (`generated/types.d.luau`, one `declare require` overloaded by name) is still written
+for the names no alias can reach (`std:text`), and leaves a scoped module to its definitions file: the overload and
+luau-lsp's own require cannot both answer one call, so check a script against one or the other.
 
 ## What it covers
 
@@ -85,6 +129,8 @@ A host program (one with its own `require`, scheduler and tracing) takes part wi
   function"). A host whose scripts can change their globals keeps a copy of the built-ins from before any script ran
   and makes the function with that copy as the globals (`demo/tests/async_host.rs` does). Reading the live globals
   is mlua's behaviour (0.12.2 and 0.12.3), worth reporting upstream.
+- `Host::raise_function(&self, lua: &Lua) -> mlua::Result<Function>` gives the `error` that every function's wrapper
+  raises with (see Errors); the default is the global `error` as it is when the first function is made.
 - A function may take `lua: &Lua` (async: `lua: Lua`) first; the script does not pass it and the IR leaves it out.
 
 ## The proof
@@ -92,9 +138,12 @@ A host program (one with its own `require`, scheduler and tracing) takes part wi
 `bash tools/check.sh` runs these checks:
 
 - luau-lsp checks the scripts in `lua/` and every doc example clean, and refuses every file in `lua/negative/`.
+- luau-lsp checks every generated definitions file (one per module) clean, and the scripts, doc examples and
+  negative fixtures of a scoped module (`lua/scoped/`) against its file, through the alias.
 - tsc checks `ts/usage.ts`; every `@ts-expect-error` in `ts/negative.ts` must meet a real error.
 - TypeScriptToLua compiles the TypeScript to Luau, and it runs in the same VM as the Luau scripts.
-- `cargo test` runs every scenario, every doc example and 20 bad inputs that must be refused.
+- `cargo test` runs every scenario, every doc example and the bad inputs that must be refused, and what a script is
+  told when a call goes wrong (`crates/mlua-ir/tests/errors.rs`).
 
 ## Use it
 
@@ -115,7 +164,7 @@ the using crate's Cargo.toml: a direct `mlua-ir` dependency (under any name) win
 mlua_ir::Null;` exports the null light userdata (`mlua::Value::NULL`), declared `unknown` with its reason.
 
 ```sh
-cargo run -p mlua-ir-demo --bin schema   # write generated/: schema.json, types.d.luau, types.d.ts
+cargo run -p mlua-ir-demo --bin schema   # write generated/: schema.json, definitions/, types.d.luau, types.d.ts
 ```
 
 ## Layout

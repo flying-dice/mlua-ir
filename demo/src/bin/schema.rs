@@ -1,6 +1,8 @@
 //! `cargo run -p mlua-ir-demo --bin schema` writes everything that is read from the IR:
 //!
 //! - `generated/schema.json`: the IR itself
+//! - `generated/definitions/`: one Lute-style `<module>.luau` per module, reached through an alias (`.luaurc` beside
+//!   them), and the way luau-lsp is to read `require("@demo/greet")`
 //! - `generated/types.d.luau`, `generated/types.d.ts`: the declarations, and one pair per module under `modules/`
 //! - `generated/examples/*.luau`: the doc examples as scripts (run by the tests, checked by luau-lsp)
 //! - `dist/mlua-types/`: the installable package of this runtime version
@@ -13,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use mlua_ir::ir::Ir;
-use mlua_ir_gen::{Level, diff, examples, luau, ts};
+use mlua_ir_gen::{Level, definitions, diff, examples, luau, ts};
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("the demo crate is inside the workspace").to_path_buf()
@@ -37,22 +39,48 @@ fn outputs(ir: &Ir) -> BTreeMap<PathBuf, String> {
         out.insert(format!("generated/modules/{stem}.d.luau").into(), luau::module_section(ir, m));
         out.insert(format!("generated/modules/{stem}.d.ts").into(), ts::module_section(ir, m));
     }
+    for file in definitions::files(ir) {
+        out.insert(format!("generated/definitions/{}", file.path).into(), file.contents);
+    }
+    out.insert("generated/definitions/.luaurc".into(), definitions::luaurc(ir, "."));
+    // an example of a scoped module is checked against its definitions file, the others against the declarations
+    out.insert("generated/examples/scoped/.luaurc".into(), definitions::luaurc(ir, "../../definitions"));
     for (i, example) in examples(ir).iter().enumerate() {
-        out.insert(format!("generated/examples/{:02}_{}.luau", i + 1, file_stem(&example.source)).into(), example.code.clone());
+        let folder = if example.code.contains("require(\"@") { "generated/examples/scoped" } else { "generated/examples" };
+        out.insert(format!("{folder}/{:02}_{}.luau", i + 1, file_stem(&example.source)).into(), example.code.clone());
     }
     let package = serde_json::json!({
         "name": "mlua-types",
         "version": ir.version,
         "description": "Luau and TypeScript declarations of the mlua-ir demo runtime, generated from its schema",
         "types": "index.d.ts",
-        "files": ["index.d.ts", "types.d.luau", "schema.json"],
+        "files": ["index.d.ts", "types.d.luau", "schema.json", "definitions"],
         "peerDependencies": { "@typescript-to-lua/language-extensions": "*" }
     });
     out.insert("dist/mlua-types/package.json".into(), serde_json::to_string_pretty(&package).expect("json") + "\n");
     out.insert("dist/mlua-types/index.d.ts".into(), ts_file);
     out.insert("dist/mlua-types/types.d.luau".into(), luau_file);
     out.insert("dist/mlua-types/schema.json".into(), schema);
+    for file in definitions::files(ir) {
+        out.insert(format!("dist/mlua-types/definitions/{}", file.path).into(), file.contents);
+    }
+    out.insert("dist/mlua-types/definitions/.luaurc".into(), definitions::luaurc(ir, "."));
     out
+}
+
+/// Every file below `dir` (relative to `root`), folders walked.
+fn files_below(root: &Path, dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(root.join(dir)) else { return Vec::new() };
+    let mut found = Vec::new();
+    for entry in entries.filter_map(Result::ok) {
+        let path = dir.join(entry.file_name());
+        if entry.path().is_dir() {
+            found.extend(files_below(root, &path));
+        } else {
+            found.push(path);
+        }
+    }
+    found
 }
 
 fn main() -> ExitCode {
@@ -75,17 +103,15 @@ fn main() -> ExitCode {
     let count = outputs.len();
     // A file in a folder the schema writes whole that it no longer produces is a leftover: removed, or a stale
     // file under `--check`.
-    for dir in ["generated/examples", "generated/modules"] {
-        let Ok(entries) = std::fs::read_dir(root.join(dir)) else { continue };
-        for entry in entries.filter_map(Result::ok) {
-            let path = PathBuf::from(dir).join(entry.file_name());
+    for dir in ["generated/examples", "generated/modules", "generated/definitions", "dist/mlua-types/definitions"] {
+        for path in files_below(&root, Path::new(dir)) {
             if outputs.contains_key(&path) {
                 continue;
             }
             if check {
                 stale.push(path);
             } else {
-                std::fs::remove_file(entry.path()).expect("the leftover is removed");
+                std::fs::remove_file(root.join(&path)).expect("the leftover is removed");
                 println!("removed {}", path.display());
             }
         }

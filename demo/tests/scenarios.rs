@@ -55,7 +55,9 @@ fn run_all(what: &str, scripts: impl IntoIterator<Item = (String, String)>) {
 
 #[test]
 fn every_scenario_script_runs() {
-    let files = luau_files(&root().join("lua"));
+    // 01..19 in `lua/`, and 20, whose module is typed by its definitions file, in `lua/scoped/`
+    let mut files = luau_files(&root().join("lua"));
+    files.extend(luau_files(&root().join("lua/scoped")));
     assert_eq!(files.len(), 20, "one script per scenario 01..20");
     run_all(
         "scenario",
@@ -142,6 +144,35 @@ fn the_generated_files_are_the_schema_s() {
     assert_eq!(on_disk, ir, "generated/schema.json is stale: run `cargo run -p mlua-ir-demo --bin schema`");
     assert_eq!(read("generated/types.d.luau"), mlua_ir_gen::luau::file(&ir));
     assert_eq!(read("generated/types.d.ts"), mlua_ir_gen::ts::file(&ir));
+    for file in mlua_ir_gen::definitions::files(&ir) {
+        assert_eq!(read(&format!("generated/definitions/{}", file.path)), file.contents, "{} is stale", file.path);
+    }
+    assert_eq!(read("generated/definitions/.luaurc"), mlua_ir_gen::definitions::luaurc(&ir, "."));
+}
+
+/// One file per module, each reached by the name its module is required by (decision 035): a scoped name through
+/// its alias, and a type named by its module's file, not by a qualified identifier.
+#[test]
+fn every_module_has_its_own_definitions_file() {
+    let ir = mlua_ir_demo::schema();
+    let files = mlua_ir_gen::definitions::files(&ir);
+    assert_eq!(files.len(), ir.modules.len(), "one file per module");
+    let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+    for expected in ["demo/greet.luau", "std/text.luau", "vnd/bollard.luau", "lib/json.luau", "globals.d.luau"] {
+        assert!(paths.contains(&expected), "{expected} is in {paths:?}");
+    }
+    let greet = files.iter().find(|f| f.path == "demo/greet.luau").expect("the scoped module's file");
+    assert!(greet.contents.contains("export type GreetError ="), "{}", greet.contents);
+    assert!(greet.contents.contains("function greet.hello(name: string): (string?, GreetError?)"), "{}", greet.contents);
+    assert!(!greet.contents.contains("demo_greet_"), "a module file names its types as the module exports them");
+    assert!(
+        mlua_ir_gen::definitions::luaurc(&ir, ".").contains("\"demo\": \"./demo\""),
+        "a scope is an alias for its folder"
+    );
+    // the declarations file keeps its overloaded `require` for the names no alias can reach, and leaves a scoped
+    // module to its definitions file: an overload there would take the call from luau-lsp's own require
+    let declared = mlua_ir_gen::luau::file(&ir);
+    assert!(declared.contains("(path: \"std:text\")") && !declared.contains("(path: \"@demo/greet\")"));
 }
 
 #[test]

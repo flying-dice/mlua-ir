@@ -34,7 +34,7 @@ export type demo_greet_TallyStatics = {
 	---
 	--- ```luau
 	--- local tally = greet.Tally.new()
-	--- assert(tally:add() == 1 and typeof(tally) == "demo_greet_Tally")
+	--- assert(tally:add() == 1 and tally.count == 1)
 	--- ```
 	new: () -> demo_greet_Tally,
 }
@@ -1370,8 +1370,7 @@ export type vnd_docker_models = {
 	line: (container: vnd_docker_models_ContainerSummary) -> string,
 }
 
-declare require: ((path: "@demo/greet") -> demo_greet)
-	& ((path: "lib:json") -> lib_json)
+declare require: ((path: "lib:json") -> lib_json)
 	& ((path: "std:blob") -> std_blob)
 	& ((path: "std:collections") -> std_collections)
 	& ((path: "std:dir") -> std_dir)

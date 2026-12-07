@@ -6,12 +6,12 @@ use mlua_ir::ir::{Field, Function, Ir, Module, ModuleKind, Param, Returns, Ty, T
 
 use crate::common::{function_doc, is_identifier, is_optional, module_type, owned_types, quoted, shown};
 
-const KEYWORDS: [&str; 22] = [
+pub(crate) const KEYWORDS: [&str; 22] = [
     "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "if", "in", "local", "nil", "not", "or",
     "repeat", "return", "then", "true", "until", "while", "continue",
 ];
 
-const PRELUDE: &str = "\
+pub(crate) const PRELUDE: &str = "\
 --- A stream of `T` that may end in an error `E` (`mlua_ir::Stream<T, E>`).
 export type mlua_Stream<T, E> = {
 \t--- The next item: `(item, nil)`, `(nil, error)`, or `(nil, nil)` at the end. Yields while it waits.
@@ -22,6 +22,27 @@ export type mlua_Stream<T, E> = {
 \tclose: (self: mlua_Stream<T, E>) -> (),
 }
 ";
+
+/// How a file writes what depends on where it is read: the names of types, and what a userdata is.
+pub(crate) struct Cx<'a> {
+    /// A named type, by its qualified name (`std_geo_Point`), as this file writes it.
+    pub names: &'a dyn Fn(&str) -> String,
+    /// A userdata is a `declare extern type` of a declarations file, or a table type of a module file.
+    pub objects: Objects,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Objects {
+    Extern,
+    Table,
+}
+
+fn qualified(name: &str) -> String {
+    name.to_owned()
+}
+
+/// The declarations file's way: every type by its qualified name, a userdata an extern type.
+pub(crate) const DECLARED: Cx<'static> = Cx { names: &qualified, objects: Objects::Extern };
 
 /// The whole definitions file.
 pub fn file(ir: &Ir) -> String {
@@ -36,7 +57,9 @@ pub fn file(ir: &Ir) -> String {
     let requires: Vec<String> = ir
         .modules
         .iter()
-        .filter(|m| m.kind == ModuleKind::Require)
+        // A scoped module (`@neoc/fs`) is required through its alias, and typed by its definitions file
+        // ([`crate::definitions`]): an overload here would take the call from luau-lsp's own require.
+        .filter(|m| m.kind == ModuleKind::Require && crate::definitions::alias(&m.name).is_none())
         .map(|m| format!("((path: {}) -> {})", quoted(&m.name), module_type(m)))
         .collect();
     if !requires.is_empty() {
@@ -47,9 +70,10 @@ pub fn file(ir: &Ir) -> String {
 
 /// One module's declarations: its types, then the module (or the globals).
 pub fn module_section(ir: &Ir, module: &Module) -> String {
+    let cx = &DECLARED;
     let mut out = format!("-- ===== {} =====\n\n", module.name);
     for def in owned_types(ir, module) {
-        out.push_str(&type_def(def));
+        out.push_str(&type_def_in(def, cx));
         out.push('\n');
     }
     match module.kind {
@@ -58,36 +82,36 @@ pub fn module_section(ir: &Ir, module: &Module) -> String {
             let _ = writeln!(out, "export type {} = {{", module_type(module));
             for c in &module.constants {
                 doc(&mut out, c.doc.as_deref(), "\t");
-                let _ = writeln!(out, "\t{}: {},", key(&c.name), ty(&c.ty));
+                let _ = writeln!(out, "\t{}: {},", key(&c.name), ty_in(&c.ty, cx));
             }
             for o in &module.objects {
                 let _ = writeln!(out, "\t{}: {}Statics,", key(&o.name), o.type_name);
             }
             for f in &module.functions {
-                doc(&mut out, function_doc(f, raises(f)).as_deref(), "\t");
-                let _ = writeln!(out, "\t{}: {},", key(&f.name), function_type(&f.params, &f.returns, None));
+                doc(&mut out, function_doc(f, raises(f, cx)).as_deref(), "\t");
+                let _ = writeln!(out, "\t{}: {},", key(&f.name), function_type(&f.params, &f.returns, None, cx));
             }
             out.push_str("}\n");
         }
         ModuleKind::Globals => {
             for c in &module.constants {
                 doc(&mut out, c.doc.as_deref(), "");
-                let _ = writeln!(out, "declare {}: {}", c.name, ty(&c.ty));
+                let _ = writeln!(out, "declare {}: {}", c.name, ty_in(&c.ty, cx));
             }
             for f in &module.functions {
-                doc(&mut out, function_doc(f, raises(f)).as_deref(), "");
-                let _ = writeln!(out, "declare function {}({}): {}", f.name, params(&f.params), returns(&f.returns));
+                doc(&mut out, function_doc(f, raises(f, cx)).as_deref(), "");
+                let _ = writeln!(out, "declare function {}({}): {}", f.name, params(&f.params, cx), returns_in(&f.returns, cx));
             }
         }
     }
     out
 }
 
-fn raises(f: &Function) -> Option<String> {
-    f.raises.as_ref().map(|t| format!("Raises `{}` when it fails; `pcall` catches it.", ty(t)))
+pub(crate) fn raises(f: &Function, cx: &Cx) -> Option<String> {
+    f.raises.as_ref().map(|t| format!("Raises `{}` when it fails; `pcall` catches it.", ty_in(t, cx)))
 }
 
-fn doc(out: &mut String, text: Option<&str>, indent: &str) {
+pub(crate) fn doc(out: &mut String, text: Option<&str>, indent: &str) {
     if let Some(text) = text {
         for line in text.lines() {
             let _ = if line.is_empty() { writeln!(out, "{indent}---") } else { writeln!(out, "{indent}--- {line}") };
@@ -95,21 +119,25 @@ fn doc(out: &mut String, text: Option<&str>, indent: &str) {
     }
 }
 
-fn key(name: &str) -> String {
+pub(crate) fn key(name: &str) -> String {
     if is_identifier(name) && !KEYWORDS.contains(&name) { name.to_owned() } else { format!("[{}]", quoted(name)) }
 }
 
 pub fn type_def(def: &TypeDef) -> String {
+    type_def_in(def, &DECLARED)
+}
+
+pub(crate) fn type_def_in(def: &TypeDef, cx: &Cx) -> String {
     let mut out = String::new();
-    let name = &def.name;
+    let name = &(cx.names)(&def.name);
     match &def.body {
         TypeBody::Record { fields } => {
             doc(&mut out, def.doc.as_deref(), "");
-            let _ = writeln!(out, "export type {name} = {}", table(fields, "", false));
+            let _ = writeln!(out, "export type {name} = {}", table(fields, "", false, cx));
         }
         TypeBody::Options { fields } => {
             doc(&mut out, def.doc.as_deref(), "");
-            let _ = writeln!(out, "export type {name} = {}", table(fields, "", true));
+            let _ = writeln!(out, "export type {name} = {}", table(fields, "", true, cx));
         }
         TypeBody::StringEnum { variants } => {
             let mut text = def.doc.clone().unwrap_or_default();
@@ -142,35 +170,50 @@ pub fn type_def(def: &TypeDef) -> String {
                 }];
                 fields.extend(v.fields.iter().cloned());
                 fields.extend(common.iter().cloned());
-                let _ = writeln!(out, "\t{}{}", if i == 0 { "" } else { "| " }, inline_table(&fields));
+                let _ = writeln!(out, "\t{}{}", if i == 0 { "" } else { "| " }, inline_table(&fields, cx));
             }
         }
         // A userdata is an extern type, not a table type: `typeof(x) == "<name>"` narrows to it (the userdata's
         // `__type` is its declared name), so a union of objects can be told apart.
+        TypeBody::Object { fields, methods, .. } if cx.objects == Objects::Table => {
+            // a module file cannot declare an extern type: a userdata is the table type its methods make
+            doc(&mut out, def.doc.as_deref(), "");
+            let _ = writeln!(out, "export type {name} = {{");
+            for f in fields {
+                // not `read`: only Luau's new type solver reads that modifier, and the doc says it
+                doc(&mut out, Some(&with_readonly(f)), "\t");
+                let _ = writeln!(out, "\t{}: {},", key(&f.name), ty_in(&f.ty, cx));
+            }
+            for m in methods {
+                doc(&mut out, function_doc(m, raises(m, cx)).as_deref(), "\t");
+                let _ = writeln!(out, "\t{}: {},", key(&m.name), function_type(&m.params, &m.returns, Some(name), cx));
+            }
+            out.push_str("}\n");
+        }
         TypeBody::Object { fields, methods, statics } => {
             doc(&mut out, def.doc.as_deref(), "");
             let _ = writeln!(out, "declare extern type {name} with");
             for f in fields {
                 doc(&mut out, Some(&with_readonly(f)), "\t");
-                let _ = writeln!(out, "\t{}: {}", key(&f.name), ty(&f.ty));
+                let _ = writeln!(out, "\t{}: {}", key(&f.name), ty_in(&f.ty, cx));
             }
             for m in methods {
-                doc(&mut out, function_doc(m, raises(m)).as_deref(), "\t");
-                let _ = writeln!(out, "\t{}: {}", key(&m.name), function_type(&m.params, &m.returns, Some(name)));
+                doc(&mut out, function_doc(m, raises(m, cx)).as_deref(), "\t");
+                let _ = writeln!(out, "\t{}: {}", key(&m.name), function_type(&m.params, &m.returns, Some(name), cx));
             }
             out.push_str("end\n");
             if !statics.is_empty() {
                 let _ = writeln!(out, "\n--- The statics of `{name}`.\nexport type {name}Statics = {{");
                 for s in statics {
-                    doc(&mut out, function_doc(s, raises(s)).as_deref(), "\t");
-                    let _ = writeln!(out, "\t{}: {},", key(&s.name), function_type(&s.params, &s.returns, None));
+                    doc(&mut out, function_doc(s, raises(s, cx)).as_deref(), "\t");
+                    let _ = writeln!(out, "\t{}: {},", key(&s.name), function_type(&s.params, &s.returns, None, cx));
                 }
                 out.push_str("}\n");
             }
         }
         TypeBody::Alias { ty: inner } => {
             doc(&mut out, def.doc.as_deref(), "");
-            let _ = writeln!(out, "export type {name} = {}", ty(inner));
+            let _ = writeln!(out, "export type {name} = {}", ty_in(inner, cx));
         }
     }
     out
@@ -183,7 +226,7 @@ fn with_readonly(f: &Field) -> String {
     }
 }
 
-fn field_doc(f: &Field) -> Option<String> {
+pub(crate) fn field_doc(f: &Field) -> Option<String> {
     let default = f.default.as_ref().map(|d| format!("Default: `{}`.", shown(d)));
     match (f.doc.clone(), default) {
         (Some(d), Some(x)) => Some(format!("{d} {x}")),
@@ -191,27 +234,31 @@ fn field_doc(f: &Field) -> Option<String> {
     }
 }
 
-fn table(fields: &[Field], indent: &str, all_optional: bool) -> String {
+fn table(fields: &[Field], indent: &str, all_optional: bool, cx: &Cx) -> String {
     if fields.is_empty() {
         return "{}".to_owned();
     }
     let mut out = String::from("{\n");
     for f in fields {
         doc(&mut out, field_doc(f).as_deref(), &format!("{indent}\t"));
-        let t = if all_optional && !is_optional(&f.ty) { format!("{}?", ty(&f.ty)) } else { ty(&f.ty) };
+        let t = if all_optional && !is_optional(&f.ty) { format!("{}?", ty_in(&f.ty, cx)) } else { ty_in(&f.ty, cx) };
         let _ = writeln!(out, "{indent}\t{}: {t},", key(&f.name));
     }
     let _ = write!(out, "{indent}}}");
     out
 }
 
-fn inline_table(fields: &[Field]) -> String {
-    let parts: Vec<String> = fields.iter().map(|f| format!("{}: {}", key(&f.name), ty(&f.ty))).collect();
+fn inline_table(fields: &[Field], cx: &Cx) -> String {
+    let parts: Vec<String> = fields.iter().map(|f| format!("{}: {}", key(&f.name), ty_in(&f.ty, cx))).collect();
     format!("{{ {} }}", parts.join(", "))
 }
 
 /// A type in a position.
 pub fn ty(t: &Ty) -> String {
+    ty_in(t, &DECLARED)
+}
+
+pub(crate) fn ty_in(t: &Ty, cx: &Cx) -> String {
     match t {
         Ty::Nil => "nil".into(),
         Ty::Never => "never".into(),
@@ -223,10 +270,10 @@ pub fn ty(t: &Ty) -> String {
         // why, in the IR) is `any` here; TypeScript, which narrows `unknown`, keeps it.
         Ty::Unknown { .. } => "any".into(),
         Ty::Optional { inner } => match **inner {
-            Ty::Union { .. } | Ty::Function { .. } => format!("({})?", ty(inner)),
-            _ => format!("{}?", ty(inner)),
+            Ty::Union { .. } | Ty::Function { .. } => format!("({})?", ty_in(inner, cx)),
+            _ => format!("{}?", ty_in(inner, cx)),
         },
-        Ty::List { item } => format!("{{ {} }}", ty(item)),
+        Ty::List { item } => format!("{{ {} }}", ty_in(item, cx)),
         // `{ T }` is Luau's own spelling of `{ [number]: T }`, and the one its checker reads a mixed literal against.
         // A `nil` value is an absent key in Lua, so an optional value is declared as the value itself (luau-lsp also
         // refuses correct literals against `{ [K]: T? }?`).
@@ -236,51 +283,60 @@ pub fn ty(t: &Ty) -> String {
                 other => other,
             };
             if matches!(**k, Ty::Integer { .. } | Ty::Number) {
-                format!("{{ {} }}", ty(value))
+                format!("{{ {} }}", ty_in(value, cx))
             } else {
-                format!("{{ [{}]: {} }}", ty(k), ty(value))
+                format!("{{ [{}]: {} }}", ty_in(k, cx), ty_in(value, cx))
             }
         }
         Ty::Literal { value } => quoted(value),
         Ty::Union { members } => members
             .iter()
-            .map(|m| if matches!(m, Ty::Function { .. }) { format!("({})", ty(m)) } else { ty(m) })
+            .map(|m| if matches!(m, Ty::Function { .. }) { format!("({})", ty_in(m, cx)) } else { ty_in(m, cx) })
             .collect::<Vec<_>>()
             .join(" | "),
-        Ty::Named { name } => name.clone(),
-        Ty::Function { params: p, returns: r } => function_type(p, r, None),
-        Ty::Stream { item, error } => format!("mlua_Stream<{}, {}>", ty(item), ty(error)),
+        Ty::Named { name } => (cx.names)(name),
+        Ty::Function { params: p, returns: r } => function_type(p, r, None, cx),
+        Ty::Stream { item, error } => format!("mlua_Stream<{}, {}>", ty_in(item, cx), ty_in(error, cx)),
     }
 }
 
-fn param(p: &Param) -> String {
-    let t = ty(&p.ty);
+pub(crate) fn param_name(name: &str) -> String {
+    if KEYWORDS.contains(&name) { format!("{name}_") } else { name.to_owned() }
+}
+
+pub(crate) fn param(p: &Param, cx: &Cx) -> String {
+    let t = ty_in(&p.ty, cx);
     if p.variadic {
         return format!("...{t}");
     }
-    if p.optional && !is_optional(&p.ty) { format!("{}: {t}?", p.name) } else { format!("{}: {t}", p.name) }
+    let name = param_name(&p.name);
+    if p.optional && !is_optional(&p.ty) { format!("{name}: {t}?") } else { format!("{name}: {t}") }
 }
 
-fn params(ps: &[Param]) -> String {
-    ps.iter().map(param).collect::<Vec<_>>().join(", ")
+fn params(ps: &[Param], cx: &Cx) -> String {
+    ps.iter().map(|p| param(p, cx)).collect::<Vec<_>>().join(", ")
 }
 
-fn function_type(ps: &[Param], r: &Returns, self_ty: Option<&str>) -> String {
+pub(crate) fn function_type(ps: &[Param], r: &Returns, self_ty: Option<&str>, cx: &Cx) -> String {
     let mut all: Vec<String> = self_ty.map(|s| format!("self: {s}")).into_iter().collect();
-    all.extend(ps.iter().map(param));
-    format!("({}) -> {}", all.join(", "), returns(r))
+    all.extend(ps.iter().map(|p| param(p, cx)));
+    format!("({}) -> {}", all.join(", "), returns_in(r, cx))
 }
 
-fn optional(t: &Ty) -> String {
-    if is_optional(t) { ty(t) } else { ty(&Ty::optional(t.clone())) }
+fn optional(t: &Ty, cx: &Cx) -> String {
+    if is_optional(t) { ty_in(t, cx) } else { ty_in(&Ty::optional(t.clone()), cx) }
 }
 
 pub fn returns(r: &Returns) -> String {
+    returns_in(r, &DECLARED)
+}
+
+pub(crate) fn returns_in(r: &Returns, cx: &Cx) -> String {
     match r {
         Returns::None => "()".into(),
-        Returns::One { ty: t @ Ty::Function { .. } } => format!("({})", ty(t)),
-        Returns::One { ty: t } => ty(t),
-        Returns::Many { tys } => format!("({})", tys.iter().map(ty).collect::<Vec<_>>().join(", ")),
-        Returns::Fallible { ok, err } => format!("({}, {})", optional(ok), optional(err)),
+        Returns::One { ty: t @ Ty::Function { .. } } => format!("({})", ty_in(t, cx)),
+        Returns::One { ty: t } => ty_in(t, cx),
+        Returns::Many { tys } => format!("({})", tys.iter().map(|t| ty_in(t, cx)).collect::<Vec<_>>().join(", ")),
+        Returns::Fallible { ok, err } => format!("({}, {})", optional(ok, cx), optional(err, cx)),
     }
 }
