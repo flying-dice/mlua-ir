@@ -25,8 +25,9 @@ fn file_stem(module: &str) -> String {
     mlua_ir::ir::module_prefix(module)
 }
 
-/// Every output, as path → content.
-fn outputs(ir: &Ir) -> BTreeMap<PathBuf, String> {
+/// Every output, as path → content; the error is a module whose definitions file cannot be written.
+fn outputs(ir: &Ir) -> Result<BTreeMap<PathBuf, String>, String> {
+    let definitions = definitions::files(ir)?;
     let mut out = BTreeMap::new();
     let schema = serde_json::to_string_pretty(ir).expect("the IR serializes") + "\n";
     let luau_file = luau::file(ir);
@@ -39,8 +40,8 @@ fn outputs(ir: &Ir) -> BTreeMap<PathBuf, String> {
         out.insert(format!("generated/modules/{stem}.d.luau").into(), luau::module_section(ir, m));
         out.insert(format!("generated/modules/{stem}.d.ts").into(), ts::module_section(ir, m));
     }
-    for file in definitions::files(ir) {
-        out.insert(format!("generated/definitions/{}", file.path).into(), file.contents);
+    for file in &definitions {
+        out.insert(format!("generated/definitions/{}", file.path).into(), file.contents.clone());
     }
     out.insert("generated/definitions/.luaurc".into(), definitions::luaurc(ir, "."));
     // an example of a scoped module is checked against its definitions file, the others against the declarations
@@ -61,20 +62,21 @@ fn outputs(ir: &Ir) -> BTreeMap<PathBuf, String> {
     out.insert("dist/mlua-types/index.d.ts".into(), ts_file);
     out.insert("dist/mlua-types/types.d.luau".into(), luau_file);
     out.insert("dist/mlua-types/schema.json".into(), schema);
-    for file in definitions::files(ir) {
+    for file in definitions {
         out.insert(format!("dist/mlua-types/definitions/{}", file.path).into(), file.contents);
     }
     out.insert("dist/mlua-types/definitions/.luaurc".into(), definitions::luaurc(ir, "."));
-    out
+    Ok(out)
 }
 
-/// Every file below `dir` (relative to `root`), folders walked.
+/// Every file below `dir` (relative to `root`), folders walked. A symbolic link is a file here, never followed: a
+/// link to a folder elsewhere is a leftover to remove, not a folder whose files are this tool's to remove.
 fn files_below(root: &Path, dir: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(root.join(dir)) else { return Vec::new() };
     let mut found = Vec::new();
     for entry in entries.filter_map(Result::ok) {
         let path = dir.join(entry.file_name());
-        if entry.path().is_dir() {
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
             found.extend(files_below(root, &path));
         } else {
             found.push(path);
@@ -99,7 +101,13 @@ fn main() -> ExitCode {
     let check = args.iter().any(|a| a == "--check");
     let root = root();
     let mut stale = Vec::new();
-    let outputs = outputs(&ir);
+    let outputs = match outputs(&ir) {
+        Ok(outputs) => outputs,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
     let count = outputs.len();
     // A file in a folder the schema writes whole that it no longer produces is a leftover: removed, or a stale
     // file under `--check`.
@@ -144,5 +152,27 @@ fn main() -> ExitCode {
             eprintln!("stale: {} (run `cargo run -p mlua-ir-demo --bin schema`)", path.display());
         }
         ExitCode::FAILURE
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[cfg(unix)]
+    fn a_link_to_a_folder_elsewhere_is_a_file_here_never_followed() {
+        let base = std::env::temp_dir().join(format!("mlua-ir-schema-{}", std::process::id()));
+        let root = base.join("root");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(root.join("generated/sub")).expect("folders");
+        std::fs::create_dir_all(&outside).expect("a folder elsewhere");
+        std::fs::write(root.join("generated/sub/a.luau"), "").expect("a file");
+        std::fs::write(outside.join("precious.txt"), "").expect("a file elsewhere");
+        std::os::unix::fs::symlink(&outside, root.join("generated/link")).expect("a link");
+        let mut found = files_below(&root, Path::new("generated"));
+        found.sort();
+        assert_eq!(found, vec![PathBuf::from("generated/link"), PathBuf::from("generated/sub/a.luau")]);
+        std::fs::remove_dir_all(&base).expect("cleaned up");
     }
 }

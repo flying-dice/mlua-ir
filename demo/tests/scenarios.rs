@@ -55,10 +55,10 @@ fn run_all(what: &str, scripts: impl IntoIterator<Item = (String, String)>) {
 
 #[test]
 fn every_scenario_script_runs() {
-    // 01..19 in `lua/`, and 20, whose module is typed by its definitions file, in `lua/scoped/`
+    // 01..19 in `lua/`, and 20 and 21, whose modules are typed by their definitions files, in `lua/scoped/`
     let mut files = luau_files(&root().join("lua"));
     files.extend(luau_files(&root().join("lua/scoped")));
-    assert_eq!(files.len(), 20, "one script per scenario 01..20");
+    assert_eq!(files.len(), 21, "one script per scenario 01..21");
     run_all(
         "scenario",
         files.iter().map(|file| {
@@ -85,25 +85,25 @@ fn what_the_declarations_refuse_is_refused_at_run_time() {
         (r#"require("std:text").pad("x", "3")"#, "invalid argument #2 to 'pad' (whole number from 0 to 4294967295 expected, got string)"),
         (r#"require("std:text").pad("x", 3, "extra")"#, "invalid argument #3 to 'pad' (too many arguments: it takes 2)"),
         (r#"require("std:geo").distance({ x = 0, y = 0, lable = "a" }, { x = 0, y = 0 })"#, "invalid argument #1 to 'distance' (unknown field `lable`, expected one of x, y, label)"),
-        (r#"require("std:geo").distance({ x = 0 }, { x = 0, y = 0 })"#, "invalid argument #1 to 'distance' (missing field `y`"),
-        (r#"require("std:dir").list("src", { recursve = true })"#, "invalid argument #2 to 'list' (unknown field `recursve`"),
+        (r#"require("std:geo").distance({ x = 0 }, { x = 0, y = 0 })"#, "invalid argument #1 to 'distance' (missing field `y`)"),
+        (r#"require("std:dir").list("src", { recursve = true })"#, "invalid argument #2 to 'list' (unknown field `recursve`, expected one of recursive, hidden, max_depth)"),
         (r#"require("vnd:docker_models").line({ Names = "/x" })"#, "invalid argument #1 to 'line' (Names: list expected, got string)"),
-        (r#"require("vnd:docker_models").line({ Labels = { "a=b" } })"#, "Labels key `1`: string expected, got number"),
+        (r#"require("vnd:docker_models").line({ Labels = { "a=b" } })"#, "invalid argument #1 to 'line' (Labels key `1`: string expected, got number)"),
         (r#"require("std:dir").list("src", { max_depth = "5" })"#, "invalid argument #2 to 'list' (max_depth: whole number from 0 to 4294967295 expected, got string)"),
         (r#"require("std:geo").distance({ x = 0, y = "1" }, { x = 0, y = 0 })"#, "invalid argument #1 to 'distance' (y: number expected, got string)"),
         (r#"require("std:log").write("loud", "x")"#, "invalid argument #1 to 'write' (one of \"debug\", \"info\", \"warn\", \"error\" expected, got \"loud\")"),
-        (r#"require("std:draw").area({ kind = "triangle" })"#, "`kind` must be one of \"circle\", \"rect\""),
-        (r#"require("std:draw").area({ kind = "circle", r = 1, w = 2 })"#, "unknown field `w`, expected one of r"),
-        (r#"require("vnd:docker_models").line({ Names = { first = "/x" } })"#, "Names: a list has only the keys 1, 2, 3, ...; found the key `first`"),
+        (r#"require("std:draw").area({ kind = "triangle" })"#, "invalid argument #1 to 'area' (`kind` must be one of \"circle\", \"rect\")"),
+        (r#"require("std:draw").area({ kind = "circle", r = 1, w = 2 })"#, "invalid argument #1 to 'area' (unknown field `w`, expected one of r)"),
+        (r#"require("vnd:docker_models").line({ Names = { first = "/x" } })"#, "invalid argument #1 to 'line' (Names: a list has only the keys 1, 2, 3, ...; found the key `first`)"),
         (r#"require("std:labels").keys({ 1, 2 })"#, "invalid argument #1 to 'keys' (key 1: string expected, got number)"),
         (r#"require("std:labels").parse({ [1] = "a=b", [3] = "c=d" })"#, "invalid argument #1 to 'parse' (a list has no holes; item 2 is missing)"),
         (r#"require("std:collections").Counter.new():add("x")"#, "invalid argument #2 to 'add' (whole number from -9223372036854775808 to 9223372036854775807 expected, got string)"),
         (r#"require("std:time").Duration.seconds(1):plus({})"#, "invalid argument #2 to 'plus' (Duration expected, got table)"),
         (r#"require("std:time").describe("soon")"#, "invalid argument #1 to 'describe' (Duration expected, got string; or number expected, got string)"),
-        (r#"require("std:names").describe("-bad")"#, "`-bad` is not a container name"),
-        (r#"require("vnd:docker_models").line({ Nmaes = { "/x" } })"#, "unknown field `Nmaes`, expected one of Id, Names"),
-        (r#"require("vnd:docker_models").line({ State = "sleeping" })"#, "State: one of \"\", \"created\", \"running\""),
-        (r#"require("std:math2").TAU = 3"#, "readonly"),
+        (r#"require("std:names").describe("-bad")"#, "invalid argument #1 to 'describe' (`-bad` is not a container name: letters, digits and `_.-`, starting with a letter or digit)"),
+        (r#"require("vnd:docker_models").line({ Nmaes = { "/x" } })"#, "invalid argument #1 to 'line' (unknown field `Nmaes`, expected one of Id, Names, Image, ImageID, ImageManifestDescriptor, Command, Created, Ports, SizeRw, SizeRootFs, Labels, State, Status, HostConfig, NetworkSettings, Mounts, Health)"),
+        (r#"require("vnd:docker_models").line({ State = "sleeping" })"#, "invalid argument #1 to 'line' (State: one of \"\", \"created\", \"running\", \"paused\", \"restarting\", \"exited\", \"removing\", \"dead\" expected, got \"sleeping\")"),
+        (r#"require("std:math2").TAU = 3"#, "attempt to modify a readonly table"),
         (r#"require("std:collections").Counter.new().increment()"#, "missing argument #1 to 'increment' (Counter expected)"),
         (r#"require("std:task").Clock.new().wait(1)"#, "invalid argument #1 to 'wait' (Clock expected, got number)"),
         (r#"require("std:blob").to_hex(1)"#, "invalid argument #1 to 'to_hex' (string or buffer expected, got number)"),
@@ -112,17 +112,26 @@ fn what_the_declarations_refuse_is_refused_at_run_time() {
     ];
     let mut wrong = Vec::new();
     for (code, expected) in cases {
-        match run("refusal", code) {
-            Ok(()) => wrong.push(format!("`{code}` was not refused")),
-            Err(e) => {
-                let text = e.to_string();
-                if !text.contains(expected) {
-                    wrong.push(format!("`{code}`\n  expected: {expected}\n  got: {text}"));
-                }
-            }
+        // under `pcall`, as a script sees it: the line of the call is the only position put in front
+        let (kind, text) = refusal(code);
+        let expected = format!("refusal:1: {expected}");
+        if kind != "string" || text != expected {
+            wrong.push(format!("`{code}`\n  expected: string {expected}\n  got: {kind} {text}"));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What a script's `pcall` catches when `code` runs: the type of the value (as `typeof` names it) and its text.
+fn refusal(code: &str) -> (String, String) {
+    let script = format!("local ok, err = pcall(function() {code} end)\nreturn ok, typeof(err), tostring(err)");
+    let (ok, kind, text): (bool, String, String) = block_on(async {
+        let lua = mlua_ir_demo::lua()?;
+        lua.load(script).set_name("=refusal").eval_async().await
+    })
+    .unwrap_or_else(|e| panic!("`{code}` could not run: {e}"));
+    assert!(!ok, "`{code}` was not refused");
+    (kind, text)
 }
 
 #[test]
@@ -144,7 +153,7 @@ fn the_generated_files_are_the_schema_s() {
     assert_eq!(on_disk, ir, "generated/schema.json is stale: run `cargo run -p mlua-ir-demo --bin schema`");
     assert_eq!(read("generated/types.d.luau"), mlua_ir_gen::luau::file(&ir));
     assert_eq!(read("generated/types.d.ts"), mlua_ir_gen::ts::file(&ir));
-    for file in mlua_ir_gen::definitions::files(&ir) {
+    for file in mlua_ir_gen::definitions::files(&ir).expect("every module has a file") {
         assert_eq!(read(&format!("generated/definitions/{}", file.path)), file.contents, "{} is stale", file.path);
     }
     assert_eq!(read("generated/definitions/.luaurc"), mlua_ir_gen::definitions::luaurc(&ir, "."));
@@ -155,10 +164,19 @@ fn the_generated_files_are_the_schema_s() {
 #[test]
 fn every_module_has_its_own_definitions_file() {
     let ir = mlua_ir_demo::schema();
-    let files = mlua_ir_gen::definitions::files(&ir);
-    assert_eq!(files.len(), ir.modules.len(), "one file per module");
+    let files = mlua_ir_gen::definitions::files(&ir).expect("every module has a file");
+    assert_eq!(files.len(), ir.modules.len() + 1, "one file per module, and one for the types of @demo/ping and @demo/pong");
     let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
-    for expected in ["demo/greet.luau", "std/text.luau", "vnd/bollard.luau", "lib/json.luau", "globals.d.luau"] {
+    for expected in [
+        "demo/greet.luau",
+        "std/text.luau",
+        "vnd/bollard.luau",
+        "lib/json.luau",
+        "globals.d.luau",
+        "edges.d.luau",
+        "demo/shout.v2.luau",
+        "_shared/demo_ping__demo_pong.luau",
+    ] {
         assert!(paths.contains(&expected), "{expected} is in {paths:?}");
     }
     let greet = files.iter().find(|f| f.path == "demo/greet.luau").expect("the scoped module's file");

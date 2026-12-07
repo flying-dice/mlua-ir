@@ -340,3 +340,38 @@ pub(crate) fn returns_in(r: &Returns, cx: &Cx) -> String {
         Returns::Fallible { ok, err } => format!("({}, {})", optional(ok, cx), optional(err, cx)),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use mlua_ir::ir::{Param, Returns, Ty, TypeBody, TypeDef};
+
+    use super::*;
+
+    fn function_ty(returns: Returns) -> Ty {
+        Ty::Function { params: vec![Param { name: "x".into(), ty: Ty::Number, optional: false, variadic: false }], returns: Box::new(returns) }
+    }
+
+    #[test]
+    fn a_type_is_written_the_way_luau_reads_it() {
+        assert_eq!(ty(&Ty::optional(Ty::Union { members: vec![Ty::String, Ty::Number] })), "(string | number)?");
+        assert_eq!(ty(&Ty::optional(function_ty(Returns::None))), "((x: number) -> ())?");
+        assert_eq!(ty(&Ty::Union { members: vec![function_ty(Returns::None), Ty::String] }), "((x: number) -> ()) | string");
+        assert_eq!(ty(&Ty::Map { key: Box::new(Ty::Number), value: Box::new(Ty::String) }), "{ string }");
+        assert_eq!(ty(&Ty::Map { key: Box::new(Ty::String), value: Box::new(Ty::optional(Ty::Boolean)) }), "{ [string]: boolean }");
+        assert_eq!(returns(&Returns::One { ty: function_ty(Returns::One { ty: Ty::String }) }), "((x: number) -> string)");
+        assert_eq!(returns(&Returns::Fallible { ok: Ty::Nil, err: Ty::String }), "(nil, string?)");
+    }
+
+    #[test]
+    fn a_type_definition_names_types_by_their_qualified_names() {
+        let def = TypeDef {
+            name: "neoc_x_Id".into(),
+            short_name: "Id".into(),
+            module: Some("@neoc/x".into()),
+            rust: "Id".into(),
+            doc: Some("An id.".into()),
+            body: TypeBody::Alias { ty: Ty::named("neoc_x_Other") },
+        };
+        assert_eq!(type_def(&def), "--- An id.\nexport type neoc_x_Id = neoc_x_Other\n");
+    }
+}

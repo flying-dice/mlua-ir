@@ -51,6 +51,60 @@ export type demo_greet = {
 	hello: (name: string) -> (string?, demo_greet_GreetError?),
 }
 
+-- ===== @demo/ping =====
+
+--- A paddle, and the ball it last hit.
+export type demo_ping_Paddle = {
+	--- How hard it hits.
+	strength: number,
+	--- The ball it last hit.
+	last: demo_pong_Ball?,
+}
+
+export type demo_ping = {
+	--- The paddle once it has hit `ball`: twice as strong as the ball was fast.
+	---
+	--- ```luau
+	--- local paddle = ping.hit({ speed = 2 })
+	--- assert(paddle.strength == 4 and paddle.last ~= nil and paddle.last.speed == 2)
+	--- ```
+	hit: (ball: demo_pong_Ball) -> demo_ping_Paddle,
+}
+
+-- ===== @demo/pong =====
+
+--- A ball in play.
+export type demo_pong_Ball = {
+	--- How fast it goes.
+	speed: number,
+}
+
+export type demo_pong = {
+	--- The ball once `paddle` has hit it: as fast as the paddle is strong.
+	bounce: (paddle: demo_ping_Paddle) -> demo_pong_Ball,
+}
+
+-- ===== @demo/shout.v2 =====
+
+export type demo_shout_v2 = {
+	--- `error`, shouted. The module is `shout_v2` in its definitions file and its examples: its name's last part,
+	--- as an identifier.
+	---
+	--- ```luau
+	--- assert(shout_v2.shout("careful") == "CAREFUL")
+	--- ```
+	shout: (error: string) -> string,
+}
+
+-- ===== edges =====
+
+--- A ball served at `speed`.
+---
+--- ```luau
+--- assert(serve(5).speed == 5)
+--- ```
+declare function serve(speed: number): demo_pong_Ball
+
 -- ===== globals =====
 
 --- The runtime's version.

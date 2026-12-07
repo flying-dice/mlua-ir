@@ -29,6 +29,12 @@ echo "== luau-lsp: every generated definitions file (one per module) checks clea
 found="$(analyze_by_alias $(find generated/definitions -name '*.luau' ! -name '*.d.luau' | sort))"
 if [ -n "$found" ]; then echo "$found"; exit 1; fi
 
+echo "== luau-lsp: every globals definitions file reads on its own: it defines every type it names"
+for f in generated/definitions/*.d.luau; do
+  found="$("$LUAU_LSP" analyze --formatter=plain --platform=standard "--definitions:@globals=$f" tools/definitions-alone.luau 2>&1 | grep -v '^\[INFO\]' || true)"
+  if [ -n "$found" ]; then echo "$f:"; echo "$found"; exit 1; fi
+done
+
 echo "== luau-lsp: scoped scripts and doc examples check clean against their definitions file, through the alias"
 found="$(analyze_by_alias lua/scoped/*.luau generated/examples/scoped/*.luau)"
 if [ -n "$found" ]; then echo "$found"; exit 1; fi
