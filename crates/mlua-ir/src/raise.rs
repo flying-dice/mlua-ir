@@ -121,8 +121,11 @@ impl Drop for Alive {
 /// future: an idle state keeps that slot until its next call or until it closes. It changes no result, only when the
 /// registry lets go of a value that was already unreachable from Rust.
 ///
-/// An error kept after a sweep read the count, and dropped in that sweep's gap, is not one the sweep re-arms for; its
-/// own `keep` set the flag after the sweep's clear, so the next return sweeps and drains it.
+/// An error kept after a sweep read the count, and dropped in that sweep's gap, is not one that sweep re-arms for; its
+/// own `keep` set the flag after the sweep's clear. When no other sweep runs, as in the test below, the next return
+/// sweeps and drains it. With sweeps overlapping, another sweep can clear that flag while the error is alive, count
+/// it and pause in turn; then the slot is drained by the first sweep that starts after that sweep re-arms. In general:
+/// a dropped slot is drained by the first sweep that starts after every sweep that counted its error has re-armed.
 ///
 /// Two tests drive these interleavings, with several calls returning in the gap, and fail if the delay ever becomes a
 /// leak: `an_error_dropped_in_the_gap_of_a_sweep_is_let_go_of_by_the_first_sweep_after_it_finishes` and

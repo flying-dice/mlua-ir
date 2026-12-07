@@ -168,8 +168,10 @@ in turn), so what holds is not tied to the order calls return.
 - **Two tests drive it:** `an_error_dropped_in_the_gap_of_a_sweep_is_let_go_of_by_the_first_sweep_after_it_finishes`
   (several calls returning in the gap, then the first return after the re-arm draining the slot) and
   `an_error_kept_after_a_sweep_counted_and_dropped_in_its_gap_is_let_go_of_by_the_next_return` (an error the paused
-  sweep never counted: its own `keep` set the flag, so the next return sweeps). They are examples of the bound, not
-  the only orders.
+  sweep never counted: its own `keep` set the flag, so with no other sweep running the next return sweeps). They are
+  examples of the bound, not the only orders: with sweeps overlapping, a sweep that counts the error and pauses in
+  turn defers it to the first sweep that starts after that one re-arms. In general a dropped slot is drained by the
+  first sweep that starts after every sweep that counted its error has re-armed.
 - **The conditions:** mlua's `send`, and an async host that polls outside the engine's lock. Without `send` one thread
   holds the state, and no sweep is paused in the gap.
 - **No effect on results:** only when the registry lets go of a value that nothing in Rust holds any more changes.
