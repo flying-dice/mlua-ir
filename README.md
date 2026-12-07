@@ -142,14 +142,17 @@ plain call is about 2,735 instructions, about 10 more than the bookkeeping befor
 
 Under mlua's `send`, with a host whose `Host::async_function` polls the future outside the engine's lock, a sweep of
 the registry (see "What a script's callback raises", above) can be paused between clearing its flag and setting it
-again. If an error that a module kept from a callback is dropped in that gap, no call that returns in the gap sweeps:
-each finds the flag clear and lets go of nothing, however many calls there are. The paused sweep then finishes and sets
-the flag again, without having let go of the new slot, and the value stays in the registry until the next call that
-returns lets go of it.
+again. If an error that a module kept from a callback is dropped in that gap, a call that returns while the flag is
+clear sweeps nothing, so the slot can stay queued for the length of the pause. With sweeps overlapping across threads the
+order varies (another error kept in the gap sets the flag again and an earlier return may sweep; a later sweep may pause
+in turn), so what holds is not tied to the order calls return.
 
-- **The bound:** a dropped error is let go of by the first sweep after the paused sweep finishes. Calls that return
-  while it is paused do not let go of it, so the delay is not a number of calls but the length of the pause. Nothing
-  builds up: the flag is set again whenever the sweep counted an error, until its slot is let go of.
+- **The guarantee:** a dropped error's slot is let go of by the first sweep that drains the registry after the slot was
+  queued and after every sweep that counted the error has set the flag again. The flag is set again whenever a sweep
+  counted a live error, so such a draining sweep always comes: nothing builds up and nothing stays rooted for good. The
+  test `an_error_dropped_in_the_gap_of_a_sweep_is_let_go_of_by_the_first_sweep_after_it_finishes` drives one such
+  interleaving (several calls returning in the gap, then the first return after the re-arm draining it); it is an
+  example of the guarantee, not the only order.
 - **The conditions:** mlua's `send`, and an async host that polls outside the engine's lock. Without `send` one thread
   holds the state, and no sweep is paused in the gap.
 - **No effect on results:** only when the registry lets go of a value that nothing in Rust holds any more changes.

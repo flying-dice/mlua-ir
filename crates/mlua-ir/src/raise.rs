@@ -113,13 +113,14 @@ impl Drop for Alive {
 /// holds a value. Mlua's `send` lets that happen when a [`Host::async_function`](crate::Host::async_function) polls
 /// its future outside the engine's lock. If the error the sweep counted is dropped in the gap, its slot is queued
 /// after the sweep let the registry go. Every call that returns while the sweep is paused finds the flag clear and
-/// sweeps nothing, however many there are: the delay is not a number of calls. The paused sweep then finishes and
-/// sets the flag again (it counted the error), and the first call that returns after that sweeps and lets go of the
-/// slot. So the registry lets go of a dropped error by the first sweep after the paused sweep finishes; calls that
-/// return while it is paused do not let go of it. Nothing builds up: the flag is set again whenever the count the
-/// sweep read was not zero, so a dropped error is never left rooted for good. It changes no result, only when the
+/// sweeps nothing, however many there are: the delay is not a number of calls. With sweeps overlapping across threads
+/// the order varies (another kept error sets the flag again; a later sweep can pause in turn), so the guarantee is tied
+/// to a draining sweep, not to the order calls return: a dropped error's slot is let go of by the first sweep that
+/// drains the registry after the slot was queued and after every sweep that counted it has set the flag again. Nothing
+/// builds up: the flag is set again whenever the count a sweep read was not zero, so a dropped error is never left
+/// rooted for good. It changes no result, only when the
 /// registry lets go of a value that was already unreachable from Rust.
-/// `an_error_dropped_in_the_gap_of_a_sweep_is_let_go_of_by_the_first_sweep_after_it_finishes` drives that
+/// `an_error_dropped_in_the_gap_of_a_sweep_is_let_go_of_by_the_first_sweep_after_it_finishes` drives one such
 /// interleaving, with several calls returning in the gap, and fails if the delay ever becomes a leak.
 #[derive(Debug, Default)]
 pub(crate) struct Expiry {
