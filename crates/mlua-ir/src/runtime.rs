@@ -95,10 +95,11 @@ pub fn this<T: 'static>(
     type_name: &str,
 ) -> mlua::Result<mlua::UserDataRef<T>> {
     match value {
-        // One borrow, no separate type check before it: a check and a borrow under two lock acquisitions would let
-        // another thread take the receiver between them (mlua's `send`, a host that polls outside the engine lock).
-        // The borrow's own error says which it was: another type, taken, or held by another call.
-        Some(Value::UserData(userdata)) => {
+        // The exact type first (`is` refuses a wrapper such as mlua's `Arc<T>` under `userdata-wrappers`, which a
+        // borrow would unwrap), then one borrow with no clone. With mlua's `send` and a host that polls outside the
+        // engine lock another thread can take the receiver between the two; that borrow error is worded by
+        // `not_this` as a receiver that is no longer a `T`, not as one in use.
+        Some(Value::UserData(userdata)) if userdata.is::<T>() => {
             userdata.borrow::<T>().map_err(|e| not_this(e, &userdata, function, type_name))
         }
         Some(other) => Err(not_userdata(&other, false, function, type_name)),
@@ -256,7 +257,15 @@ mod tests {
     }
 
     #[test]
-    fn a_receiver_is_borrowed_or_refused_by_the_borrow_itself() {
+    fn a_receiver_taken_between_the_check_and_the_borrow_is_refused_as_not_a_t() {
+        let lua = Lua::new();
+        let counter = lua.create_any_userdata(Counter).unwrap();
+        let worded = not_this(mlua::Error::UserDataDestructed, &counter, "add", "Counter").to_string();
+        assert!(worded.contains("invalid argument #1 to 'add' (Counter expected"), "{worded}");
+    }
+
+    #[test]
+    fn a_receiver_is_borrowed_or_refused() {
         let lua = Lua::new();
         let counter = lua.create_any_userdata(Counter).unwrap();
         assert_eq!(this_of(&lua, &counter), "borrowed");
