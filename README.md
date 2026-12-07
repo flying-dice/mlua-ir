@@ -146,7 +146,10 @@ A userdata is a table type in these files (a module file cannot `declare extern 
 not narrow a union that holds one. A type another module owns is reached through the path between the two files. Two
 modules that name each other's types would require each other, which luau-lsp refuses: their types go in one shared
 file instead (`_shared/demo_ping__demo_pong.luau`, under their qualified names), which each requires and re-exports
-under its short names (`ping.Paddle`). A dotted name keeps its dot (`@demo/shout.v2` is `demo/shout.v2.luau`); a name
+under its short names (`ping.Paddle`); it is required as `shared_types`, or `shared_types_` in a file that also requires
+a module by that name (`@shared/types`). No module's file goes in the folder `_shared`, and two modules whose files
+would be one (`@demo/fs` and `demo:fs`, or `@demo/Fs` and `@demo/fs` where names ignore case) are an error of `files`,
+never one file that hides the other. A dotted name keeps its dot (`@demo/shout.v2` is `demo/shout.v2.luau`); a name
 with an empty, `.` or `..` part has no file, and `files` says so. A stub's parameter named `error` is written
 `error_`, so it does not hide the `error` its body calls.
 

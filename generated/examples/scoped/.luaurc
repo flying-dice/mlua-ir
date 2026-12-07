@@ -1,5 +1,6 @@
 {
   "aliases": {
-    "demo": "../../definitions/demo"
+    "demo": "../../definitions/demo",
+    "shared": "../../definitions/shared"
   }
 }

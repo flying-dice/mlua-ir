@@ -36,10 +36,14 @@ fn segment(text: &str) -> Option<String> {
     Some(text.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.') { c } else { '_' }).collect())
 }
 
+/// The top folder of the shared files of cycles ([`Layout`]): no module's file goes in it.
+const SHARED_DIR: &str = "_shared";
+
 /// The file a module's definitions go in, below the definitions directory: `/` and `:` separate folders and the
 /// leading `@` goes. `@neoc/fs` is `neoc/fs.luau`, `@lute/net/client` is `lute/net/client.luau`, `@demo/fs.v2` is
 /// `demo/fs.v2.luau` (Luau's require-by-string reaches a dotted name as it is), `std:text` is `std/text.luau`; a
-/// globals module is `<name>.d.luau`. A name with an empty, `.` or `..` part has no file: the error says so.
+/// globals module is `<name>.d.luau`. A name with an empty, `.` or `..` part has no file, and neither has one in
+/// the folder `_shared` (in any case), which holds the cycles' shared files: the error says so.
 pub fn path(module: &Module) -> Result<String, String> {
     let unnamed = || format!("the module name `{}` has an empty, `.` or `..` part, which no file can be named by", module.name);
     match module.kind {
@@ -47,6 +51,12 @@ pub fn path(module: &Module) -> Result<String, String> {
         ModuleKind::Require => {
             let name = module.name.strip_prefix('@').unwrap_or(&module.name);
             let parts = name.split(['/', ':']).map(segment).collect::<Option<Vec<String>>>().ok_or_else(unnamed)?;
+            if parts.len() > 1 && parts[0].eq_ignore_ascii_case(SHARED_DIR) {
+                return Err(format!(
+                    "the module name `{}` is in the folder `{SHARED_DIR}`, which holds the types of modules that name each other's",
+                    module.name
+                ));
+            }
             Ok(format!("{}.luau", parts.join("/")))
         }
     }
@@ -88,15 +98,34 @@ pub fn luaurc(ir: &Ir, dir: &str) -> String {
 }
 
 /// Every file: one per module, and one for each set of modules that name each other's types (see [`Layout`]). A
-/// module whose name no file can have ([`path`]) is the error.
+/// module whose name no file can have ([`path`]) is the error, and so are two files at one path: two names that come
+/// to one file (`@demo/fs` and `demo:fs`, `@a/b c` and `@a/b_c`), or to two that differ only in case, which a file
+/// system that ignores case keeps as one.
 pub fn files(ir: &Ir) -> Result<Vec<File>, String> {
     let layout = Layout::of(ir)?;
     let mut out = Vec::new();
+    let mut origins = Vec::new();
     for module in &ir.modules {
         out.push(File { path: path(module)?, contents: module_file_in(ir, module, &layout)? });
+        origins.push(format!("`{}`", module.name));
     }
     for cycle in layout.cycles() {
         out.push(File { path: shared_path(cycle), contents: shared_file(ir, cycle)? });
+        let names: Vec<String> = cycle.iter().map(|m| format!("`{m}`")).collect();
+        origins.push(format!("the shared types of {}", names.join(", ")));
+    }
+    let mut taken: BTreeMap<String, usize> = BTreeMap::new();
+    for (index, file) in out.iter().enumerate() {
+        let Some(first) = taken.insert(file.path.to_ascii_lowercase(), index) else { continue };
+        let (first_path, first_origin) = (&out[first].path, &origins[first]);
+        return Err(if *first_path == file.path {
+            format!("{first_origin} and {} would both be written to `{first_path}`", origins[index])
+        } else {
+            format!(
+                "{first_origin} would be written to `{first_path}` and {} to `{}`, one file where names ignore case",
+                origins[index], file.path
+            )
+        });
     }
     Ok(out)
 }
@@ -275,8 +304,22 @@ fn shared_path(cycle: &BTreeSet<String>) -> String {
     format!("_shared/{}.luau", names.join("__"))
 }
 
-/// The local a cycle's shared file is required as.
+/// The local a cycle's shared file is required as, unless a module the file requires is required as that (see
+/// [`shared_local`]).
 const SHARED: &str = "shared_types";
+
+/// What a file's names of the shared file's types are written with, until the local it is required as is known.
+const SHARED_MARK: &str = "\u{0}shared\u{0}";
+
+/// The local a cycle's shared file is required as: [`SHARED`], with `_` added for as long as one of the modules the
+/// file requires (`foreign`) is required as that, so that neither `local` hides the other.
+fn shared_local(foreign: &BTreeSet<String>) -> String {
+    let mut local = SHARED.to_owned();
+    while foreign.iter().any(|f| module_prefix(f) == local) {
+        local.push('_');
+    }
+    local
+}
 
 /// What a file says, before its `require`s are known.
 struct Rendered {
@@ -306,7 +349,7 @@ fn name_type(
         None if in_cycle => qualified.to_owned(),
         Some(_) if in_cycle => {
             *shared.borrow_mut() = true;
-            format!("{SHARED}.{qualified}")
+            format!("{SHARED_MARK}.{qualified}")
         }
         _ => {
             foreign.borrow_mut().insert(owner.to_owned());
@@ -332,7 +375,7 @@ fn render(ir: &Ir, module: &Module, layout: &Layout) -> Rendered {
                 if short == def.short_name {
                     doc(&mut types, def.doc.as_deref(), "");
                 }
-                let _ = writeln!(types, "export type {short} = {SHARED}.{qualified}\n");
+                let _ = writeln!(types, "export type {short} = {SHARED_MARK}.{qualified}\n");
             }
         } else {
             types.push_str(&luau::type_def_in(def, &cx));
@@ -371,11 +414,12 @@ fn exported_names(def: &TypeDef) -> Vec<(String, String)> {
 /// What the module's own table is called, decided once every foreign module is known: written as this marker.
 const OWN: &str = "\u{0}own\u{0}";
 
-/// The local a module's own table is, unless that is what a foreign module is required as.
-fn own_local(module: &Module, foreign: &BTreeSet<String>) -> String {
+/// The local a module's own table is, unless that is what a foreign module or the shared file (`shared`) is required
+/// as.
+fn own_local(module: &Module, foreign: &BTreeSet<String>, shared: &str) -> String {
     let last = module.name.rsplit(['/', ':']).next().unwrap_or("module");
     let local = module_prefix(last);
-    if is_identifier(&local) && !is_reserved(&local) && !foreign.iter().any(|f| module_prefix(f) == local) {
+    if is_identifier(&local) && !is_reserved(&local) && local != shared && !foreign.iter().any(|f| module_prefix(f) == local) {
         local
     } else {
         "module".to_owned()
@@ -386,11 +430,12 @@ fn is_reserved(name: &str) -> bool {
     luau::KEYWORDS.contains(&name) || matches!(name, "error" | "require" | "type" | "typeof" | SHARED)
 }
 
-/// The `require`s of a file at `from` for the modules it names types of, and of its cycle's shared file.
-fn requires(ir: &Ir, from: &str, foreign: &BTreeSet<String>, shared: Option<&BTreeSet<String>>) -> Result<String, String> {
+/// The `require`s of a file at `from` for the modules it names types of, and of its cycle's shared file (with the
+/// local it is required as).
+fn requires(ir: &Ir, from: &str, foreign: &BTreeSet<String>, shared: Option<(&BTreeSet<String>, &str)>) -> Result<String, String> {
     let mut out = String::new();
-    if let Some(cycle) = shared {
-        let _ = writeln!(out, "local {SHARED} = require({})", quoted(&relative(from, &shared_path(cycle))));
+    if let Some((cycle, local)) = shared {
+        let _ = writeln!(out, "local {local} = require({})", quoted(&relative(from, &shared_path(cycle))));
     }
     for other in foreign {
         // by the path between the two files: a module that is not scoped (`std:names`) has no alias to be required by
@@ -408,16 +453,17 @@ fn requires(ir: &Ir, from: &str, foreign: &BTreeSet<String>, shared: Option<&BTr
 
 fn require_module(ir: &Ir, module: &Module, layout: &Layout) -> Result<String, String> {
     let rendered = render(ir, module, layout);
-    let local = own_local(module, &rendered.foreign);
-    let shared = layout.cycle(&module.name).filter(|_| rendered.shared);
+    let shared_local = shared_local(&rendered.foreign);
+    let local = own_local(module, &rendered.foreign, &shared_local);
+    let shared = layout.cycle(&module.name).filter(|_| rendered.shared).map(|cycle| (cycle, shared_local.as_str()));
     let mut out = requires(ir, &path(module)?, &rendered.foreign, shared)?;
     let uses_streams = rendered.types.contains("mlua_Stream<") || rendered.body.contains("mlua_Stream<");
     if uses_streams {
         out.push_str(luau::PRELUDE);
         out.push('\n');
     }
-    out.push_str(&rendered.types);
-    out.push_str(&rendered.body.replace(OWN, &local));
+    out.push_str(&rendered.types.replace(SHARED_MARK, &shared_local));
+    out.push_str(&rendered.body.replace(OWN, &local).replace(SHARED_MARK, &shared_local));
     let _ = writeln!(out, "return {local}");
     Ok(out)
 }
@@ -848,6 +894,81 @@ mod tests {
         }
         assert!(text.contains("declare extern type neoc_x_C with") && text.contains("export type Mine = neoc_x_A"), "{text}");
         assert_eq!(text.matches("export type Mine =").count(), 1, "{text}");
+    }
+
+    /// `@demo/ping` and `pong` (`@demo/pong` unless named), which name each other's types, and `others`; `spin`
+    /// gives `pong` a function that returns the type `Spin` of `@shared/types`, required as `shared_types`.
+    fn ping_pong_named(pong: &str, spin: bool, others: Vec<Module>, mut types: Vec<TypeDef>) -> Ir {
+        let ball_name = mlua_ir::ir::qualified_name(Some(pong), "Ball");
+        let ball = type_def(pong, "Ball", TypeBody::Record { fields: vec![] });
+        let paddle = type_def(
+            "@demo/ping",
+            "Paddle",
+            TypeBody::Record { fields: vec![Field { name: "last".into(), doc: None, ty: Ty::named(&ball_name), default: None, readonly: false }] },
+        );
+        let ping = module("@demo/ping", vec![function("hit", vec![param("ball", Ty::named(&ball_name))], Returns::None)]);
+        let mut pong = module(pong, vec![function("bounce", vec![param("paddle", Ty::named("demo_ping_Paddle"))], Returns::None)]);
+        let mut modules = vec![ping];
+        if spin {
+            pong.functions.push(function("spin", vec![], Returns::One { ty: Ty::named("shared_types_Spin") }));
+            modules.push(module("@shared/types", vec![]));
+            types.push(type_def("@shared/types", "Spin", TypeBody::Alias { ty: Ty::String }));
+        }
+        modules.push(pong);
+        modules.extend(others);
+        types.extend([ball, paddle]);
+        ir(modules, types)
+    }
+
+    fn ping_pong(others: Vec<Module>, types: Vec<TypeDef>) -> Ir {
+        ping_pong_named("@demo/pong", false, others, types)
+    }
+
+    #[test]
+    fn the_folder_of_the_shared_files_is_no_module_s() {
+        for name in ["@_shared/demo_ping__demo_pong", "@_Shared/other", "_shared:x"] {
+            assert_eq!(
+                files(&ping_pong(vec![module(name, vec![])], vec![])),
+                Err(format!("the module name `{name}` is in the folder `_shared`, which holds the types of modules that name each other's")),
+            );
+        }
+        assert!(path(&module("@demo/_shared", vec![])).is_ok(), "only the top folder is taken");
+    }
+
+    #[test]
+    fn two_modules_never_go_to_one_file() {
+        let globals = |name: &str| Module { kind: ModuleKind::Globals, ..module(name, vec![]) };
+        for (first, second, message) in [
+            (module("@demo/fs", vec![]), module("demo:fs", vec![]), "`@demo/fs` and `demo:fs` would both be written to `demo/fs.luau`"),
+            (module("@a/b c", vec![]), module("@a/b_c", vec![]), "`@a/b c` and `@a/b_c` would both be written to `a/b_c.luau`"),
+            (globals("x"), module("x.d", vec![]), "`x` and `x.d` would both be written to `x.d.luau`"),
+            (
+                module("@demo/Fs", vec![]),
+                module("@demo/fs", vec![]),
+                "`@demo/Fs` would be written to `demo/Fs.luau` and `@demo/fs` to `demo/fs.luau`, one file where names ignore case",
+            ),
+        ] {
+            assert_eq!(files(&ir(vec![first, second], vec![])), Err(message.to_owned()));
+        }
+    }
+
+    #[test]
+    fn a_cycle_s_shared_file_is_required_as_a_name_no_other_require_has() {
+        let all = files(&ping_pong_named("@demo/pong", true, vec![], vec![])).expect("the files");
+        let pong = &all.iter().find(|f| f.path == "demo/pong.luau").expect("pong's file").contents;
+        for expected in [
+            "local shared_types_ = require(\"../_shared/demo_ping__demo_pong\")",
+            "local shared_types = require(\"../shared/types\")",
+            "export type Ball = shared_types_.demo_pong_Ball",
+            "function pong.bounce(paddle: shared_types_.demo_ping_Paddle): ()",
+            "function pong.spin(): shared_types.Spin",
+        ] {
+            assert!(pong.contains(expected), "{expected}\n---\n{pong}");
+        }
+        // the module's own table is not called what the shared file is required as either
+        let all = files(&ping_pong_named("@demo/shared_types_", true, vec![], vec![])).expect("the files");
+        let renamed = &all.iter().find(|f| f.path == "demo/shared_types_.luau").expect("the file").contents;
+        assert!(renamed.contains("local shared_types_ = require(") && renamed.contains("local module = {}"), "{renamed}");
     }
 
     #[test]

@@ -1,7 +1,8 @@
 //! 21: Definitions at their edges. Two modules that take each other's types (their types share one file, so neither
-//! module file requires the other, which luau-lsp would refuse), a dotted name (`@demo/shout.v2`, whose file keeps
-//! the dot) with a parameter named `error`, and globals that name a module's type (the globals file defines it, so it
-//! reads on its own).
+//! module file requires the other, which luau-lsp would refuse), one of which also takes a type of a module that is
+//! required by the name the shared file would have (`@shared/types`, `shared_types`), a dotted name
+//! (`@demo/shout.v2`, whose file keeps the dot) with a parameter named `error`, and globals that name a module's type
+//! (the globals file defines it, so it reads on its own).
 
 #[mlua_ir::module("@demo/ping")]
 pub mod ping {
@@ -43,6 +44,31 @@ pub mod pong {
     /// The ball once `paddle` has hit it: as fast as the paddle is strong.
     pub fn bounce(paddle: super::ping::Paddle) -> Ball {
         Ball { speed: paddle.strength }
+    }
+
+    /// The spin `paddle` puts on a ball: a turn a second for each unit of strength. Its type is one of
+    /// `@shared/types`, whose file pong's requires as `shared_types`: the shared file of ping's and pong's types is
+    /// required under another name.
+    pub fn spin(paddle: super::ping::Paddle) -> super::shared_types::Spin {
+        super::shared_types::Spin { turns: paddle.strength }
+    }
+}
+
+#[mlua_ir::module("@shared/types")]
+pub mod shared_types {
+    use mlua_ir::Shape;
+    use serde::{Deserialize, Serialize};
+
+    /// How a ball spins.
+    #[derive(Debug, Clone, Serialize, Deserialize, Shape)]
+    pub struct Spin {
+        /// Turns a second.
+        pub turns: f64,
+    }
+
+    /// No spin at all.
+    pub fn none() -> Spin {
+        Spin { turns: 0.0 }
     }
 }
 

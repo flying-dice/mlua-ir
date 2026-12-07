@@ -1,5 +1,6 @@
 {
   "aliases": {
-    "demo": "./demo"
+    "demo": "./demo",
+    "shared": "./shared"
   }
 }

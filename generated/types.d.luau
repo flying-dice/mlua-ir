@@ -82,6 +82,10 @@ export type demo_pong_Ball = {
 export type demo_pong = {
 	--- The ball once `paddle` has hit it: as fast as the paddle is strong.
 	bounce: (paddle: demo_ping_Paddle) -> demo_pong_Ball,
+	--- The spin `paddle` puts on a ball: a turn a second for each unit of strength. Its type is one of
+	--- `@shared/types`, whose file pong's requires as `shared_types`: the shared file of ping's and pong's types is
+	--- required under another name.
+	spin: (paddle: demo_ping_Paddle) -> shared_types_Spin,
 }
 
 -- ===== @demo/shout.v2 =====
@@ -94,6 +98,19 @@ export type demo_shout_v2 = {
 	--- assert(shout_v2.shout("careful") == "CAREFUL")
 	--- ```
 	shout: (error: string) -> string,
+}
+
+-- ===== @shared/types =====
+
+--- How a ball spins.
+export type shared_types_Spin = {
+	--- Turns a second.
+	turns: number,
+}
+
+export type shared_types = {
+	--- No spin at all.
+	none: () -> shared_types_Spin,
 }
 
 -- ===== edges =====
