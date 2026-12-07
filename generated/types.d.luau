@@ -88,6 +88,13 @@ export type demo_pong = {
 	spin: (paddle: demo_ping_Paddle) -> shared_types_Spin,
 }
 
+-- ===== @demo/shared_types_ =====
+
+export type demo_shared_types_ = {
+	--- The spin a ball gets at `speed` from a paddle of `grip`: a turn a second for each unit of both.
+	spun: (speed: number, grip: module_Grip) -> shared_types_Spin,
+}
+
 -- ===== @demo/shout.v2 =====
 
 export type demo_shout_v2 = {
@@ -166,6 +173,19 @@ export type lib_json = {
 	identity: (value: any) -> any,
 	--- Write plain data as JSON text.
 	encode: (value: any) -> string,
+}
+
+-- ===== module =====
+
+--- How well a paddle holds a ball.
+export type module_Grip = {
+	--- What the speed is multiplied by.
+	factor: number,
+}
+
+export type module = {
+	--- The grip of a paddle that holds a ball as it comes.
+	plain: () -> module_Grip,
 }
 
 -- ===== std:blob =====
@@ -1442,6 +1462,7 @@ export type vnd_docker_models = {
 }
 
 declare require: ((path: "lib:json") -> lib_json)
+	& ((path: "module") -> module)
 	& ((path: "std:blob") -> std_blob)
 	& ((path: "std:collections") -> std_collections)
 	& ((path: "std:dir") -> std_dir)

@@ -153,7 +153,9 @@ a module by that name (`@shared/types`). No module's file goes in the folder `_s
 would be one (`@demo/fs` and `demo:fs`, or `@demo/Fs` and `@demo/fs` where names ignore case) are an error of `files`,
 never one file that hides the other. A dotted name keeps its dot (`@demo/shout.v2` is `demo/shout.v2.luau`); a name
 with an empty, `.` or `..` part has no file, and `files` says so. A stub's parameter named `error` is written
-`error_`, so it does not hide the `error` its body calls.
+`error_`, so it does not hide the `error` its body calls. A module's table is the last part of its name
+(`shared_types_` for `@demo/shared_types_`) unless that is a keyword or what the file requires another module or the
+shared file as; then it is `module`, with `_` added while that too is taken.
 
 A globals module is not required, so it stays a declarations file, `<name>.d.luau`. It is read on its own
 (`--definitions`), so it defines every type it names that another module owns, and every type those name in turn.

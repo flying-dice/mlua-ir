@@ -2,7 +2,9 @@
 //! module file requires the other, which luau-lsp would refuse), one of which also takes a type of a module that is
 //! required by the name the shared file would have (`@shared/types`, `shared_types`), a dotted name
 //! (`@demo/shout.v2`, whose file keeps the dot) with a parameter named `error`, and globals that name a module's type
-//! (the globals file defines it, so it reads on its own).
+//! (the globals file defines it, so it reads on its own). `@demo/shared_types_` is in no cycle and takes types of
+//! `@shared/types` and of a module named `module`: its table keeps its name, which a shared file it never requires
+//! would have, and so `module` stays the module it requires.
 
 #[mlua_ir::module("@demo/ping")]
 pub mod ping {
@@ -69,6 +71,32 @@ pub mod shared_types {
     /// No spin at all.
     pub fn none() -> Spin {
         Spin { turns: 0.0 }
+    }
+}
+
+#[mlua_ir::module("@demo/shared_types_")]
+pub mod spun {
+    /// The spin a ball gets at `speed` from a paddle of `grip`: a turn a second for each unit of both.
+    pub fn spun(speed: f64, grip: super::grip::Grip) -> super::shared_types::Spin {
+        super::shared_types::Spin { turns: speed * grip.factor }
+    }
+}
+
+#[mlua_ir::module("module")]
+pub mod grip {
+    use mlua_ir::Shape;
+    use serde::{Deserialize, Serialize};
+
+    /// How well a paddle holds a ball.
+    #[derive(Debug, Clone, Serialize, Deserialize, Shape)]
+    pub struct Grip {
+        /// What the speed is multiplied by.
+        pub factor: f64,
+    }
+
+    /// The grip of a paddle that holds a ball as it comes.
+    pub fn plain() -> Grip {
+        Grip { factor: 1.0 }
     }
 }
 

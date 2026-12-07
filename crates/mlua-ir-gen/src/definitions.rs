@@ -414,20 +414,25 @@ fn exported_names(def: &TypeDef) -> Vec<(String, String)> {
 /// What the module's own table is called, decided once every foreign module is known: written as this marker.
 const OWN: &str = "\u{0}own\u{0}";
 
-/// The local a module's own table is, unless that is what a foreign module or the shared file (`shared`) is required
-/// as.
-fn own_local(module: &Module, foreign: &BTreeSet<String>, shared: &str) -> String {
+/// The local a module's own table is: the last part of its name, unless that is a keyword, a name the stubs call,
+/// or what a foreign module or the shared file is required as (`shared`, given only when the file requires it), and
+/// else `module`, with `_` added for as long as that is taken.
+fn own_local(module: &Module, foreign: &BTreeSet<String>, shared: Option<&str>) -> String {
+    let taken = |name: &str| shared == Some(name) || foreign.iter().any(|f| module_prefix(f) == name);
     let last = module.name.rsplit(['/', ':']).next().unwrap_or("module");
     let local = module_prefix(last);
-    if is_identifier(&local) && !is_reserved(&local) && local != shared && !foreign.iter().any(|f| module_prefix(f) == local) {
-        local
-    } else {
-        "module".to_owned()
+    if is_identifier(&local) && !is_reserved(&local) && !taken(&local) {
+        return local;
     }
+    let mut local = "module".to_owned();
+    while taken(&local) {
+        local.push('_');
+    }
+    local
 }
 
 fn is_reserved(name: &str) -> bool {
-    luau::KEYWORDS.contains(&name) || matches!(name, "error" | "require" | "type" | "typeof" | SHARED)
+    luau::KEYWORDS.contains(&name) || matches!(name, "error" | "require" | "type" | "typeof")
 }
 
 /// The `require`s of a file at `from` for the modules it names types of, and of its cycle's shared file (with the
@@ -454,8 +459,8 @@ fn requires(ir: &Ir, from: &str, foreign: &BTreeSet<String>, shared: Option<(&BT
 fn require_module(ir: &Ir, module: &Module, layout: &Layout) -> Result<String, String> {
     let rendered = render(ir, module, layout);
     let shared_local = shared_local(&rendered.foreign);
-    let local = own_local(module, &rendered.foreign, &shared_local);
     let shared = layout.cycle(&module.name).filter(|_| rendered.shared).map(|cycle| (cycle, shared_local.as_str()));
+    let local = own_local(module, &rendered.foreign, shared.map(|(_, local)| local));
     let mut out = requires(ir, &path(module)?, &rendered.foreign, shared)?;
     let uses_streams = rendered.types.contains("mlua_Stream<") || rendered.body.contains("mlua_Stream<");
     if uses_streams {
@@ -745,7 +750,7 @@ mod tests {
     #[test]
     fn the_module_s_own_table_is_called_module_when_its_name_is_taken() {
         // a reserved word, the stub's `error`, and the name a foreign module is required as
-        for (name, other) in [("@x/end", None), ("@x/error", None), ("@x/fs", Some("@fs")), ("@x/shared_types", None)] {
+        for (name, other) in [("@x/end", None), ("@x/error", None), ("@x/fs", Some("@fs"))] {
             let mut uses = function("uses", vec![], Returns::None);
             if let Some(other) = other {
                 uses.params.push(param("e", Ty::named(mlua_ir::ir::qualified_name(Some(other), "E"))));
@@ -969,6 +974,53 @@ mod tests {
         let all = files(&ping_pong_named("@demo/shared_types_", true, vec![], vec![])).expect("the files");
         let renamed = &all.iter().find(|f| f.path == "demo/shared_types_.luau").expect("the file").contents;
         assert!(renamed.contains("local shared_types_ = require(") && renamed.contains("local module = {}"), "{renamed}");
+    }
+
+    #[test]
+    fn a_module_s_table_avoids_only_the_requires_its_file_writes() {
+        // `@demo/shared_types_` is in no cycle and requires `@shared/types` and `module`: the shared file's local is
+        // never written, so the table keeps its name and `module` stays the required module's
+        let spin = type_def("@shared/types", "Spin", TypeBody::Alias { ty: Ty::String });
+        let other = type_def("module", "Other", TypeBody::Alias { ty: Ty::Number });
+        let user = module(
+            "@demo/shared_types_",
+            vec![function("spin", vec![param("other", Ty::named("module_Other"))], Returns::One { ty: Ty::named("shared_types_Spin") })],
+        );
+        let modules = vec![user, module("@shared/types", vec![]), module("module", vec![])];
+        let all = files(&ir(modules, vec![spin, other])).expect("the files");
+        let text = &all.iter().find(|f| f.path == "demo/shared_types_.luau").expect("the file").contents;
+        for expected in [
+            "local shared_types = require(\"../shared/types\")",
+            "local module = require(\"../module\")",
+            "local shared_types_ = {}",
+            "function shared_types_.spin(other: module.Other): shared_types.Spin",
+            "return shared_types_",
+        ] {
+            assert!(text.contains(expected), "{expected}\n---\n{text}");
+        }
+        assert_eq!(text.matches("local module").count(), 1, "{text}");
+        // the shared file's name is a module's when there is no cycle, and not when its file requires the shared file
+        let alone = files(&ir(vec![module("@demo/shared_types", vec![])], vec![])).expect("the files");
+        assert!(alone[0].contents.contains("local shared_types = {}"), "{}", alone[0].contents);
+        let all = files(&ping_pong_named("@demo/shared_types", false, vec![], vec![])).expect("the files");
+        let cycled = &all.iter().find(|f| f.path == "demo/shared_types.luau").expect("the file").contents;
+        assert!(cycled.contains("local shared_types = require(\"../_shared/demo_ping__demo_shared_types\")"), "{cycled}");
+        assert!(cycled.contains("local module = {}") && cycled.ends_with("return module\n"), "{cycled}");
+        // a table that cannot have its name and finds `module` taken adds `_` until it is free
+        let fs = type_def("fs", "Mode", TypeBody::Alias { ty: Ty::String });
+        let modules = vec![
+            module("@demo/fs", vec![function("mode", vec![param("other", Ty::named("module_Other"))], Returns::One { ty: Ty::named("fs_Mode") })]),
+            module("fs", vec![]),
+            module("module", vec![]),
+        ];
+        let all = files(&ir(modules, vec![fs, other_again()])).expect("the files");
+        let text = &all.iter().find(|f| f.path == "demo/fs.luau").expect("the file").contents;
+        assert!(text.contains("local module_ = {}") && text.contains("return module_"), "{text}");
+        assert_eq!(text.matches("local module ").count(), 1, "{text}");
+    }
+
+    fn other_again() -> TypeDef {
+        type_def("module", "Other", TypeBody::Alias { ty: Ty::Number })
     }
 
     #[test]

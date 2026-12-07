@@ -110,6 +110,13 @@ declare module "@demo/pong" {
   export type Ball = demo_pong_Ball
 }
 
+// ===== @demo/shared_types_ =====
+
+declare module "@demo/shared_types_" {
+  /** The spin a ball gets at `speed` from a paddle of `grip`: a turn a second for each unit of both. */
+  export function spun(this: void, speed: number, grip: module_Grip): shared_types_Spin
+}
+
 // ===== @demo/shout.v2 =====
 
 declare module "@demo/shout.v2" {
@@ -200,6 +207,20 @@ declare module "lib:json" {
   /** Write plain data as JSON text. */
   export function encode(this: void, value: unknown): string
   export type JsonError = lib_json_JsonError
+}
+
+// ===== module =====
+
+/** How well a paddle holds a ball. */
+interface module_Grip {
+  /** What the speed is multiplied by. */
+  factor: number
+}
+
+declare module "module" {
+  /** The grip of a paddle that holds a ball as it comes. */
+  export function plain(this: void): module_Grip
+  export type Grip = module_Grip
 }
 
 // ===== std:blob =====
