@@ -100,6 +100,8 @@ pub fn this<T: 'static>(
         // engine lock another thread can take the receiver between the two; that borrow error is worded by
         // `not_this` as a receiver that is no longer a `T`, not as one in use.
         Some(Value::UserData(userdata)) if userdata.is::<T>() => {
+            #[cfg(test)]
+            tests::between_the_check_and_the_borrow(&userdata);
             userdata.borrow::<T>().map_err(|e| not_this(e, &userdata, function, type_name))
         }
         Some(other) => Err(not_userdata(&other, false, function, type_name)),
@@ -256,12 +258,28 @@ mod tests {
         }
     }
 
+    thread_local! {
+        static BETWEEN: std::cell::Cell<Option<fn(&AnyUserData)>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// What a test does to the receiver after `this()` has checked its type and before it borrows it: where another
+    /// thread could take it under mlua's `send`.
+    pub(super) fn between_the_check_and_the_borrow(userdata: &AnyUserData) {
+        if let Some(act) = BETWEEN.with(|between| between.take()) {
+            act(userdata);
+        }
+    }
+
     #[test]
     fn a_receiver_taken_between_the_check_and_the_borrow_is_refused_as_not_a_t() {
         let lua = Lua::new();
         let counter = lua.create_any_userdata(Counter).unwrap();
-        let worded = not_this(mlua::Error::UserDataDestructed, &counter, "add", "Counter").to_string();
+        BETWEEN.with(|between| between.set(Some(|userdata| {
+            let _: Counter = userdata.take().unwrap();
+        })));
+        let worded = this_of(&lua, &counter);
         assert!(worded.contains("invalid argument #1 to 'add' (Counter expected"), "{worded}");
+        assert!(!worded.contains("in use"), "{worded}");
     }
 
     #[test]

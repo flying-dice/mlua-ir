@@ -124,8 +124,9 @@ impl Drop for Alive {
 /// An error kept after a sweep read the count, and dropped in that sweep's gap, is not one that sweep re-arms for; its
 /// own `keep` set the flag after the sweep's clear. When no other sweep runs, as in the test below, the next return
 /// sweeps and drains it. With sweeps overlapping, another sweep can clear that flag while the error is alive, count
-/// it and pause in turn; then the slot is drained by the first sweep that starts after that sweep re-arms. In general:
-/// a dropped slot is drained by the first sweep that starts after every sweep that counted its error has re-armed.
+/// it and pause in turn; then cleanup is pending again once any sweep that counted the error re-arms after the drop,
+/// and the first sweep that starts after that re-arm drains the slot. One such re-arm is enough; waiting for every
+/// sweep that counted it is a conservative bound, not a requirement.
 ///
 /// Two tests drive these interleavings, with several calls returning in the gap, and fail if the delay ever becomes a
 /// leak: `an_error_dropped_in_the_gap_of_a_sweep_is_let_go_of_by_the_first_sweep_after_it_finishes` and
