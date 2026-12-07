@@ -113,16 +113,24 @@ impl Drop for Alive {
 /// holds a value. Mlua's `send` lets that happen when a [`Host::async_function`](crate::Host::async_function) polls
 /// its future outside the engine's lock. If the error the sweep counted is dropped in the gap, its slot is queued
 /// after the sweep let the registry go. A call that returns while the sweep is paused and finds the flag clear sweeps
-/// nothing, however many there are: the delay is not a number of calls. With sweeps overlapping across threads
-/// the order varies (another kept error sets the flag again; a later sweep can pause in turn), so the guarantee is tied
-/// to a draining sweep, not to the order calls return: a dropped error's slot is let go of by the first sweep that
-/// drains the registry after the slot was queued and after every sweep that counted it has set the flag again. Setting
-/// the flag again leaves the cleanup pending until a later sweep drains the queued slot, or the state is closed; it
-/// does not start a sweep itself, and with overlapping sweeps the next return is not promised to be that sweep.
-/// Nothing builds up. It changes no result, only when the
+/// nothing, however many there are: the delay is not a number of calls.
+///
+/// **The bound:** a slot dropped in a paused sweep's gap is drained by the first sweep that starts after the paused
+/// sweep re-arms the flag. Any later return either sweeps or finds a sweep that started after the re-arm, and that
+/// sweep drains. So no chain of re-arms can starve it. It is unbounded only if the host never resumes polling a
+/// future: an idle state keeps that slot until its next call or until it closes. It changes no result, only when the
 /// registry lets go of a value that was already unreachable from Rust.
-/// `an_error_dropped_in_the_gap_of_a_sweep_is_let_go_of_by_the_first_sweep_after_it_finishes` drives one such
-/// interleaving, with several calls returning in the gap, and fails if the delay ever becomes a leak.
+///
+/// An error kept after a sweep read the count, and dropped in that sweep's gap, is not one that sweep re-arms for; its
+/// own `keep` set the flag after the sweep's clear. When no other sweep runs, as in the test below, the next return
+/// sweeps and drains it. With sweeps overlapping, another sweep can clear that flag while the error is alive, count
+/// it and pause in turn; then cleanup is pending again once any sweep that counted the error re-arms after the drop,
+/// and the first sweep that starts after that re-arm drains the slot. One such re-arm is enough; waiting for every
+/// sweep that counted it is a conservative bound, not a requirement.
+///
+/// Two tests drive these interleavings, with several calls returning in the gap, and fail if the delay ever becomes a
+/// leak: `an_error_dropped_in_the_gap_of_a_sweep_is_let_go_of_by_the_first_sweep_after_it_finishes` and
+/// `an_error_kept_after_a_sweep_counted_and_dropped_in_its_gap_is_let_go_of_by_the_next_return`.
 #[derive(Debug, Default)]
 pub(crate) struct Expiry {
     /// Set when a script's error is kept; cleared by a sweep, and set again by it while a script's error is left.
@@ -550,6 +558,46 @@ mod tests {
         assert!(!collected(&lua, &weak), "nothing has swept since the gap: the error is still rooted");
         call(); // the first call to return after the paused sweep finished: its sweep lets go of the slot
         assert!(collected(&lua, &weak), "the error is still rooted after the next sweep: the delay is a leak");
+        assert!(!tracker.pending.load(Ordering::SeqCst), "no error is left, so the flag stays clear");
+    }
+
+    /// An error kept after a sweep read `live` and dropped inside that sweep's gap is not one the sweep counted, so the
+    /// sweep does not set the flag again for it. Its own `keep` set the flag, after the sweep's clear, and that is what
+    /// makes the next return sweep and let go of the slot. A `keep` that stops setting the flag fails here: the error
+    /// would stay rooted for good.
+    #[test]
+    fn an_error_kept_after_a_sweep_counted_and_dropped_in_its_gap_is_let_go_of_by_the_next_return() {
+        let lua = Lua::new();
+        let tracker = expiry(&lua).expect("the tracker");
+        let returns = function(&lua, 0, |_, (): ()| Ok(MultiValue::new())).expect("a function mlua-ir made");
+        lua.globals().set("returns", returns).expect("a global");
+        let call = || lua.load("returns()").exec().expect("a call that returns");
+
+        // an earlier error, already dropped: the flag is set and nothing is alive, so a sweep reads no error alive and
+        // will not set the flag again. (Set directly, so a `keep` that sets nothing fails below, at the error kept in
+        // the gap, and not here.)
+        tracker.pending.store(true, Ordering::SeqCst);
+
+        let (value, weak) = weakly_held(&lua);
+        let (engine, theirs) = (lua.clone(), Arc::clone(&tracker));
+        // after the sweep read `live` (none alive): this error is kept, which sets the flag; later, still in the gap
+        // (the registry already let go), the module drops it
+        between(
+            Point::SweepCounted,
+            move || {
+                let raised = Expiry::keep(&engine, value, "kept".into()).expect("the error is kept in the gap");
+                assert!(theirs.pending.load(Ordering::SeqCst), "keeping the error set the flag after the sweep's clear");
+                AT.with(|at| *at.borrow_mut() = Some((Point::SweepExpired, Box::new(move || drop(raised)))));
+            },
+            call,
+        );
+        let left = AT.with(|at| at.borrow_mut().take());
+        assert!(left.is_none(), "the drop in the gap never ran");
+        // the sweep counted nothing alive, so it set nothing: only the keep's flag stands
+        assert!(tracker.pending.load(Ordering::SeqCst), "the keep's flag was erased: the next return would skip its sweep");
+        assert!(!collected(&lua, &weak), "nothing has swept since the drop: the error is still rooted");
+        call(); // the next return: its sweep lets go of the slot
+        assert!(collected(&lua, &weak), "the error is still rooted after the next sweep: it was never let go of");
         assert!(!tracker.pending.load(Ordering::SeqCst), "no error is left, so the flag stays clear");
     }
 

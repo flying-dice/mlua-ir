@@ -120,23 +120,37 @@ native function and the wrapper), and `debug.info(f, "l")` of a function is a li
 `nil` with nothing after it is worded `missing argument #1` even when the script passed the `nil`: mlua reads the
 two alike.
 
-| call | f54e066 (before M4) | 9955222 (M4) | b115d63 | added per call | ratio |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| `noop()` | 24.5 | 77.4 | 39.6 | +15.1 | 1.62 |
-| `add(1, 2)` | 87.2 | 167.7 | 109.4 | +22.2 | 1.25 |
-| `name_len("abc")` | 126.4 | 217.3 | 141.5 | +15.1 | 1.12 |
-| `bag:put(1)` (method) | 138.6 | 260.7 | 157.4 | +18.8 | 1.14 |
-| `Bag.new()` (static) | 124.9 | 203.0 | 136.8 | +11.9 | 1.10 |
+| call | f54e066 (before M4) | M4 | added per call | ratio |
+| --- | ---: | ---: | ---: | ---: |
+| `m.add(1, 2)` (a function) | 2,355 | 2,706 | +351 | 1.15 |
+| `b:put(1)` (a method, `&mut self`) | 2,374 | 2,724 | +350 | 1.15 |
+| `b:peek(1)` (a method, `&self`) | 2,362 | 2,720 | +358 | 1.15 |
+| `m.apply(1, f)` (a function that calls a script's `f`, which returns) | 4,356 | 7,331 | +2,975 | 1.68 |
 
-Nanoseconds per call, release builds, the minimum of 20 alternating runs of a million calls each (5 timings per run)
-on one machine under load from other work; the M4 column is from an earlier session of 4 runs. An empty Luau closure
-call measured 11.1 ns in the same runs. What is added is the wrapper's frame: a Luau call that forwards its varargs and
-compares one value. The failure path is cheaper than before M4, because no traceback is built.
+Under mlua's `send`:
 
-The table was measured at b115d63, before the error tracker ([`Expiry`](crates/mlua-ir/src/raise.rs)) came in; the
-wrapper adds +12 to +22 ns per call against a target of at most 30 ns. The tracker adds one relaxed flag read when a
-call returns. Measured at the final M4 revision as instructions retired (`/usr/bin/time -l`, release, median of 5), a
-plain call is about 2,735 instructions, about 10 more than the bookkeeping before M4.
+| call | f54e066 (before M4) | M4 | added per call | ratio |
+| --- | ---: | ---: | ---: | ---: |
+| `m.add(1, 2)` | 2,353 | 2,711 | +358 | 1.15 |
+| `b:put(1)` | 2,370 | 2,726 | +356 | 1.15 |
+| `b:peek(1)` | 2,372 | 2,733 | +361 | 1.15 |
+| `m.apply(1, f)` | 4,496 | 7,591 | +3,095 | 1.69 |
+
+Instructions retired per call, as `/usr/bin/time -l` reports them, in a release build (`mlua-ir` as a dependency,
+mlua's `luau`): the median of 5 of (a run of a million calls minus a run of none), divided by a million, at the final
+M4 revision against f54e066. The runs of a case agree to within 0.5%. Each figure includes the loop that makes the
+calls, about 54 instructions an iteration for an empty `for`, which is the same in both columns and so cancels in the
+added cost.
+Instructions are the figure to trust: the machine was under heavy load (a load average over 70), and the cycles
+elapsed varied by 20% or more between runs of the same binary, too much to turn into nanoseconds, so none are quoted.
+For orders of magnitude only, the wrapper measured +12 to +22 ns per plain call at b115d63, on a quieter run of minimums.
+
+A plain, method or static call pays the wrapper's frame, a Luau call that forwards its varargs and compares one value,
+plus one relaxed flag read when it returns ([`Expiry`](crates/mlua-ir/src/raise.rs)): about 350 instructions, 15%
+more than before, and the same with `send`. The added cost of a call that calls back into a script is about 3,000
+instructions, more than eight times that. It pays the wrapper too, and the callback now runs under a `pcall` of its
+own so that what it raises passes on unchanged, as the same string or table. The failure path is cheaper than before
+M4, because no traceback is built.
 
 ### Known limitation: the registry may hold a dropped error until a paused sweep finishes (`send`)
 
@@ -147,20 +161,27 @@ clear sweeps nothing, so the slot can stay queued for the length of the pause. W
 order varies (another error kept in the gap sets the flag again and an earlier return may sweep; a later sweep may pause
 in turn), so what holds is not tied to the order calls return.
 
-- **The guarantee:** a dropped error's slot is let go of by the first sweep that drains the registry after the slot was
-  queued and after every sweep that counted the error has set the flag again. Setting the flag again leaves the cleanup
-  pending until a later sweep drains the queued slot, or the state is closed; it does not start a sweep itself, and with
-  overlapping sweeps the next return is not promised to be that sweep. Nothing builds up. The
-  test `an_error_dropped_in_the_gap_of_a_sweep_is_let_go_of_by_the_first_sweep_after_it_finishes` drives one such
-  interleaving (several calls returning in the gap, then the first return after the re-arm draining it); it is an
-  example of the guarantee, not the only order.
+- **The bound:** a slot dropped in a paused sweep's gap is drained by the first sweep that starts after the paused
+  sweep re-arms the flag. Any later return either sweeps or finds a sweep that started after the re-arm, and that sweep
+  drains. So no chain of re-arms can starve it. It is unbounded only if the host never resumes polling a future: an idle
+  state keeps that slot until its next call or until it closes. Nothing builds up.
+- **Two tests drive it:** `an_error_dropped_in_the_gap_of_a_sweep_is_let_go_of_by_the_first_sweep_after_it_finishes`
+  (several calls returning in the gap, then the first return after the re-arm draining the slot) and
+  `an_error_kept_after_a_sweep_counted_and_dropped_in_its_gap_is_let_go_of_by_the_next_return` (an error the paused
+  sweep never counted: its own `keep` set the flag, so with no other sweep running the next return sweeps). They are
+  examples of the bound, not the only orders: with sweeps overlapping, a sweep that counts the error and pauses in
+  turn can defer it. Cleanup is pending again once any sweep that counted the error re-arms after the drop, and the
+  first sweep that starts after that re-arm drains the slot; one such re-arm is enough. The first sweep after every
+  such sweep has re-armed is a conservative bound.
 - **The conditions:** mlua's `send`, and an async host that polls outside the engine's lock. Without `send` one thread
   holds the state, and no sweep is paused in the gap.
 - **No effect on results:** only when the registry lets go of a value that nothing in Rust holds any more changes.
   The value is collected once the script lets go of it too, after that sweep.
 
-`an_error_dropped_in_the_gap_of_a_sweep_is_let_go_of_by_the_first_sweep_after_it_finishes` (in `raise.rs`) drives that
-interleaving step by step, with several calls returning in the gap, and fails if the delay ever becomes a leak.
+Both tests are in `raise.rs`, and fail if the delay ever becomes a leak.
+
+Follow-up: model-check the expire/keep/drop protocol with loom, covering N overlapping paused sweeps. That turns "no
+build-up" from argued into checked.
 
 ## Definitions
 
