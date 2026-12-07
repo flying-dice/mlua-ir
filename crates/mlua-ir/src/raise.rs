@@ -31,7 +31,7 @@
 use std::ffi::c_void;
 use std::fmt;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use mlua::chunk::Compiler;
 use mlua::{AnyUserData, FromLuaMulti, Function, LightUserData, Lua, MultiValue, RegistryKey, Table, Value};
@@ -65,8 +65,19 @@ pub(crate) fn refuse(message: String) -> mlua::Error {
 pub(crate) struct ScriptRaised {
     value: RegistryKey,
     #[expect(dead_code, reason = "held for its count: the error is alive while it is")]
-    alive: Arc<()>,
+    alive: Alive,
     text: String,
+}
+
+/// One count of [`Expiry::live`], taken back when the error that holds it is dropped.
+#[derive(Debug)]
+struct Alive(Arc<Expiry>);
+
+impl Drop for Alive {
+    fn drop(&mut self) {
+        // after the slot was queued (the field before it): a sweep that reads this count finds the slot
+        self.0.live.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// When an engine's registry lets go of the values of script errors that are gone: when an mlua-ir function returns
@@ -76,12 +87,31 @@ pub(crate) struct ScriptRaised {
 ///
 /// A call that keeps no script's error pays one flag read when it returns. While a module keeps one past its call,
 /// every function's return lets the registry go of what has been dropped, until no script's error is left.
+///
+/// # Threads (mlua's `send`)
+///
+/// A thread can keep an error (a module calling a [`Callback`](crate::Callback) from a thread of its own) while
+/// another returns from a call and sweeps, and nothing holds the engine between their steps. The flag must never be
+/// left clear while an error kept is not yet let go of. Every access to `pending` and `live` but the hot read in
+/// [`settle`](Expiry::settle) is `SeqCst`, so they all fall in one order, and:
+///
+/// - **keep** counts the error (`live` up), *then* sets the flag;
+/// - **drop** queues the slot, *then* takes the count back (`live` down);
+/// - **sweep** clears the flag, *then* reads the count, lets the registry go, and sets the flag again if the count
+///   it read was not zero.
+///
+/// A sweep's clear can only erase the flag a keep set if the clear comes after that keep's set; its read comes after
+/// its clear, so after the keep's count. Then either the read still counts the error, and the sweep sets the flag
+/// again, or the error was dropped before the read, so its slot was queued before the registry let go (the read
+/// acquires the drop's count), and the sweep let go of it. Each sweep does one or the other, however many run at
+/// once, so the flag is set again until the slot is let go of. A sweep that clears the flag before a keep sets it
+/// erases nothing. The hot read may see the flag a moment late on another thread; the next return sees it.
 #[derive(Debug, Default)]
 pub(crate) struct Expiry {
-    /// Set when a script's error is kept; cleared when the registry lets go with no script's error left.
+    /// Set when a script's error is kept; cleared by a sweep, and set again by it while a script's error is left.
     pending: AtomicBool,
-    /// One count for each script's error alive, besides this one.
-    alive: Arc<()>,
+    /// How many script errors are alive.
+    live: AtomicUsize,
 }
 
 impl Expiry {
@@ -93,26 +123,39 @@ impl Expiry {
         }
     }
 
+    /// The sweep: see [`Expiry`] for why the steps are in this order.
     #[cold]
     fn expire(&self, lua: &Lua) {
-        // counted first: an error still alive is dropped later, and must find the flag set
-        let none_alive = Arc::strong_count(&self.alive) == 1;
+        self.pending.store(false, Ordering::SeqCst);
+        #[cfg(test)]
+        tests::interleave(tests::Point::SweepCleared);
+        let alive = self.live.load(Ordering::SeqCst);
+        #[cfg(test)]
+        tests::interleave(tests::Point::SweepCounted);
         lua.expire_registry_values();
-        if none_alive {
-            self.pending.store(false, Ordering::Relaxed);
+        #[cfg(test)]
+        tests::interleave(tests::Point::SweepExpired);
+        if alive != 0 {
+            self.pending.store(true, Ordering::SeqCst);
         }
     }
 
-    /// Keeps `value`, a script's error, in the registry, until the error is gone and a function returns.
+    /// Keeps `value`, a script's error, in the registry, until the error is gone and a function returns. Counted
+    /// before the flag is set: see [`Expiry`].
     fn keep(lua: &Lua, value: Value, text: String) -> mlua::Result<ScriptRaised> {
         let expiry = expiry(lua)?;
         let value = lua.create_registry_value(value)?;
-        expiry.pending.store(true, Ordering::Relaxed);
-        Ok(ScriptRaised { value, alive: Arc::clone(&expiry.alive), text })
+        #[cfg(test)]
+        tests::interleave(tests::Point::KeepRegistered);
+        expiry.live.fetch_add(1, Ordering::SeqCst);
+        #[cfg(test)]
+        tests::interleave(tests::Point::KeepCounted);
+        expiry.pending.store(true, Ordering::SeqCst);
+        Ok(ScriptRaised { value, alive: Alive(expiry), text })
     }
 }
 
-/// The engine's [`Expiry`], made with its [`RAISING`] table.
+/// The engine's [`Expiry`], made with its [`RAISING`] table: the same one for every caller, on every thread.
 pub(crate) fn expiry(lua: &Lua) -> mlua::Result<Arc<Expiry>> {
     let kept = raising_state(lua)?.raw_get::<AnyUserData>("expiry")?;
     Ok(Arc::clone(&*kept.borrow::<Arc<Expiry>>()?))
@@ -193,16 +236,30 @@ const RAISING: &str = "mlua-ir raising";
 
 /// The engine's [`RAISING`] table, made the first time from the built-ins the host gives
 /// ([`Host::built_in`](crate::Host::built_in)) and kept for as long as the engine lives.
+///
+/// There is one for each engine, so one [`Expiry`]: every function captures the one an error marks. Two threads
+/// sharing an engine (mlua's `send`) can both find none and each make one; only the first published is kept. The
+/// registry is read again and written in one call into the engine, which holds the engine's lock until it returns,
+/// so no other thread reads or writes the registry between the two: whoever comes second finds the first's table
+/// and takes it, and its own is dropped. Nothing else writes [`RAISING`], and nothing writes it again.
 fn raising_state(lua: &Lua) -> mlua::Result<Table> {
     if let Some(state) = lua.named_registry_value::<Option<Table>>(RAISING)? {
         return Ok(state);
     }
-    let state = lua.create_table()?;
-    state.raw_set("error", crate::host::built_in(lua, "error")?)?;
-    state.raw_set("pcall", crate::host::built_in(lua, "pcall")?)?;
-    state.raw_set("expiry", lua.create_any_userdata(Arc::new(Expiry::default()))?)?;
-    lua.set_named_registry_value(RAISING, &state)?;
-    Ok(state)
+    let made = lua.create_table()?;
+    made.raw_set("error", crate::host::built_in(lua, "error")?)?;
+    made.raw_set("pcall", crate::host::built_in(lua, "pcall")?)?;
+    made.raw_set("expiry", lua.create_any_userdata(Arc::new(Expiry::default()))?)?;
+    #[cfg(test)]
+    tests::interleave(tests::Point::RaisingMade);
+    let publish = lua.create_function(|lua, made: Table| match lua.named_registry_value::<Option<Table>>(RAISING)? {
+        Some(first) => Ok(first),
+        None => {
+            lua.set_named_registry_value(RAISING, &made)?;
+            Ok(made)
+        }
+    })?;
+    publish.call(made)
 }
 
 /// The built-in `pcall` of [`RAISING`], also kept in the app data, which is faster to read, once the app data can
@@ -305,7 +362,159 @@ pub(crate) fn call_script(lua: &Lua, function: &Function, args: Vec<Value>) -> m
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
     use super::*;
+
+    /// A point in [`raising_state`], [`Expiry::keep`] or [`Expiry::expire`] where nothing holds the engine, so
+    /// another thread sharing it (mlua's `send`) could run anything.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum Point {
+        RaisingMade,
+        KeepRegistered,
+        KeepCounted,
+        SweepCleared,
+        SweepCounted,
+        SweepExpired,
+    }
+
+    /// What "another thread" does at a point, once: run there, on this thread, so the interleaving is the same
+    /// every run.
+    type Step = (Point, Box<dyn FnOnce()>);
+
+    thread_local! {
+        static AT: RefCell<Option<Step>> = const { RefCell::new(None) };
+    }
+
+    /// Runs what [`between`] put at `point`, if this is it. Taken out first: what it runs reaches no point again.
+    pub(super) fn interleave(point: Point) {
+        let step = AT.with(|at| {
+            let mut at = at.borrow_mut();
+            if at.as_ref().is_some_and(|(p, _)| *p == point) { at.take() } else { None }
+        });
+        if let Some((_, step)) = step {
+            step();
+        }
+    }
+
+    /// Runs `step` when this thread next reaches `point`, then `then`; fails if the point was never reached.
+    fn between<R>(point: Point, step: impl FnOnce() + 'static, then: impl FnOnce() -> R) -> R {
+        AT.with(|at| *at.borrow_mut() = Some((point, Box::new(step))));
+        let result = then();
+        let left = AT.with(|at| at.borrow_mut().take());
+        assert!(left.is_none(), "{point:?} was never reached");
+        result
+    }
+
+    /// A table that only a weak table holds, and that weak table.
+    fn weakly_held(lua: &Lua) -> (Value, Table) {
+        let (weak, value): (Table, Value) = lua
+            .load("local weak = setmetatable({}, { __mode = 'v' }); weak[1] = {}; return weak, weak[1]")
+            .eval()
+            .expect("a weakly held table");
+        (value, weak)
+    }
+
+    fn collected(lua: &Lua, weak: &Table) -> bool {
+        lua.gc_collect().expect("a collection");
+        lua.gc_collect().expect("a collection");
+        weak.raw_get::<Value>(1).expect("the weak table").is_nil()
+    }
+
+    #[test]
+    fn an_installer_that_finds_another_s_tracker_published_first_takes_it() {
+        let lua = Lua::new();
+        let other = Rc::new(RefCell::new(None));
+        let (theirs, engine) = (Rc::clone(&other), lua.clone());
+        // the other installer makes its table and publishes it after this one made its own, before it publishes
+        let mine = between(
+            Point::RaisingMade,
+            move || *theirs.borrow_mut() = Some(expiry(&engine).expect("the other installer's tracker")),
+            || expiry(&lua).expect("this installer's tracker"),
+        );
+        let other = other.borrow_mut().take().expect("the other installer ran");
+        assert!(Arc::ptr_eq(&mine, &other), "two trackers for one engine");
+        assert!(Arc::ptr_eq(&mine, &expiry(&lua).expect("the tracker")), "the published tracker is another");
+    }
+
+    /// Keeps a script's error with `step` run at `point`, drops it, returns from a call, and answers whether the
+    /// registry let go of it.
+    fn let_go_of_with(point: Point, step: impl FnOnce(&Lua, &Arc<Expiry>) + 'static) -> bool {
+        let lua = Lua::new();
+        let tracker = expiry(&lua).expect("the tracker");
+        let (value, weak) = weakly_held(&lua);
+        let (engine, theirs) = (lua.clone(), Arc::clone(&tracker));
+        let raised = between(point, move || step(&engine, &theirs), || Expiry::keep(&lua, value, "kept".into()));
+        drop(raised.expect("the error is kept"));
+        tracker.settle(&lua);
+        collected(&lua, &weak)
+    }
+
+    #[test]
+    fn a_sweep_at_any_step_of_keeping_an_error_leaves_it_to_be_let_go_of() {
+        for point in [Point::KeepRegistered, Point::KeepCounted] {
+            assert!(let_go_of_with(point, |lua, tracker| tracker.expire(lua)), "a sweep at {point:?} lost the error");
+        }
+    }
+
+    /// Sweeps with a script's error kept at `point` (and dropped there too when `dropped`), then drops it, returns
+    /// from a call, and answers whether the registry let go of it.
+    fn let_go_of_when_kept_at(point: Point, dropped: bool) -> bool {
+        let lua = Lua::new();
+        let tracker = expiry(&lua).expect("the tracker");
+        let (value, weak) = weakly_held(&lua);
+        let kept = Rc::new(RefCell::new(None));
+        let (engine, ours) = (lua.clone(), Rc::clone(&kept));
+        between(
+            point,
+            move || {
+                let raised = Expiry::keep(&engine, value, "kept".into()).expect("the error is kept");
+                if !dropped {
+                    *ours.borrow_mut() = Some(raised);
+                }
+            },
+            || tracker.expire(&lua),
+        );
+        drop(kept.borrow_mut().take());
+        tracker.settle(&lua);
+        collected(&lua, &weak)
+    }
+
+    #[test]
+    fn an_error_kept_at_any_step_of_a_sweep_is_let_go_of_once_dropped() {
+        for point in [Point::SweepCleared, Point::SweepCounted, Point::SweepExpired] {
+            for dropped in [false, true] {
+                let kept = let_go_of_when_kept_at(point, dropped);
+                assert!(kept, "a keep at {point:?} (dropped there: {dropped}) was lost");
+            }
+        }
+    }
+
+    /// Threads installing into one fresh engine at once all capture the one tracker.
+    #[cfg(feature = "send")]
+    #[test]
+    fn threads_installing_into_one_engine_at_once_capture_one_tracker() {
+        const THREADS: usize = 8;
+        for _ in 0..200 {
+            let lua = Lua::new();
+            let start = Arc::new(std::sync::Barrier::new(THREADS));
+            let trackers: Vec<Arc<Expiry>> = std::thread::scope(|scope| {
+                let installers: Vec<_> = (0..THREADS)
+                    .map(|_| {
+                        let (lua, start) = (lua.clone(), Arc::clone(&start));
+                        scope.spawn(move || {
+                            start.wait();
+                            expiry(&lua).expect("a tracker")
+                        })
+                    })
+                    .collect();
+                installers.into_iter().map(|t| t.join().expect("an installer")).collect()
+            });
+            let published = expiry(&lua).expect("the tracker");
+            assert!(trackers.iter().all(|t| Arc::ptr_eq(t, &published)), "more than one tracker for one engine");
+        }
+    }
 
     #[test]
     fn the_wrapper_returns_exactly_the_results_it_was_made_for() {

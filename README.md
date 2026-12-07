@@ -88,7 +88,9 @@ The house error model, in every module by default (neoc decision 034):
   is collected when the script lets go of it too. That is the only place it happens: never when a callback or an
   error is dropped, which the collector can do, and the collector may not call into the state. A call that kept no
   script's error pays one flag read for it; while a module keeps one past its call (in an object, say), every
-  function's return lets the registry go of what has been dropped, until none is left.
+  function's return lets the registry go of what has been dropped, until none is left. Under `send` this holds when
+  threads share a state: a module that calls a callback on a thread of its own while another call returns loses no
+  error, and threads installing modules into one fresh state at once share one record of what to let go of.
 
 mlua's own error objects and words (`error converting Lua nil to function`, `bad argument`, `runtime error:`,
 `error mutably borrowing userdata`) do not reach a script from any of these. What still does: an error a host or a
