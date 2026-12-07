@@ -53,9 +53,40 @@ pub fn to_serde<T: Serialize + ?Sized>(value: &T, lua: &Lua) -> mlua::Result<Val
     )
 }
 
-/// `expected a string, got number`.
+/// The reason a value is the wrong kind of thing, worded the way Luau words one (`luaL_typeerror`): `string
+/// expected, got number`. `what` is the kind without an article (`string`, `whole number from 0 to 255`); what is
+/// given is named by its type, as `typeof` names it.
 pub fn expected(what: &str, value: &Value) -> String {
-    format!("expected {what}, got {}", describe(value))
+    format!("{what} expected, got {}", type_of(value))
+}
+
+/// The reason a value of the right kind is not acceptable (a number out of range, a string that is not one of the
+/// choices): `whole number from 0 to 255 expected, got 256`. The value itself is shown, where `expected` shows its
+/// type.
+pub fn expected_value(what: &str, value: &Value) -> String {
+    format!("{what} expected, got {}", describe(value))
+}
+
+/// What `typeof(value)` says of a value in Luau: a table or userdata that names its type (`__type`) is that name.
+pub fn type_of(value: &Value) -> String {
+    let named = |name: Option<String>, fallback: &str| name.unwrap_or_else(|| fallback.to_owned());
+    match value {
+        Value::Nil => "nil".to_owned(),
+        Value::Boolean(_) => "boolean".to_owned(),
+        Value::Integer(_) | Value::Number(_) => "number".to_owned(),
+        Value::String(_) => "string".to_owned(),
+        Value::Function(_) => "function".to_owned(),
+        Value::Thread(_) => "thread".to_owned(),
+        Value::Buffer(_) => "buffer".to_owned(),
+        Value::Vector(_) => "vector".to_owned(),
+        Value::Table(table) => {
+            named(table.metatable().and_then(|meta| meta.raw_get::<Option<String>>("__type").ok().flatten()), "table")
+        }
+        Value::UserData(ud) => {
+            named(ud.metatable().ok().and_then(|meta| meta.get::<Option<String>>("__type").ok().flatten()), "userdata")
+        }
+        Value::LightUserData(_) | Value::Error(_) | Value::Other(_) => "userdata".to_owned(),
+    }
 }
 
 fn describe(value: &Value) -> String {
@@ -80,7 +111,7 @@ impl FromLuaArg for bool {
     fn from_lua_arg(value: Value, _: &Lua) -> Result<Self, String> {
         match value {
             Value::Boolean(b) => Ok(b),
-            other => Err(expected("a boolean", &other)),
+            other => Err(expected("boolean", &other)),
         }
     }
 }
@@ -100,8 +131,8 @@ impl IntoLuaRet for bool {
 impl FromLuaArg for String {
     fn from_lua_arg(value: Value, _: &Lua) -> Result<Self, String> {
         match value {
-            Value::String(s) => s.to_str().map(|t| t.to_owned()).map_err(|_| "expected UTF-8 text".to_owned()),
-            other => Err(expected("a string", &other)),
+            Value::String(s) => s.to_str().map(|t| t.to_owned()).map_err(|_| "UTF-8 string expected, got a string of other bytes".to_owned()),
+            other => Err(expected("string", &other)),
         }
     }
 }
@@ -132,11 +163,15 @@ macro_rules! integer_convert {
     ($($t:ty),*) => {$(
         impl FromLuaArg for $t {
             fn from_lua_arg(value: Value, _: &Lua) -> Result<Self, String> {
-                let what = || format!("a whole number from {} to {}", <$t>::MIN, <$t>::MAX);
-                let n = whole(&value).ok_or_else(|| expected(&what(), &value))?;
+                let what = || format!("whole number from {} to {}", <$t>::MIN, <$t>::MAX);
+                let isnt_whole = |value: &Value| match value {
+                    Value::Integer(_) | Value::Number(_) => expected_value(&what(), value),
+                    other => expected(&what(), other),
+                };
+                let n = whole(&value).ok_or_else(|| isnt_whole(&value))?;
                 #[allow(clippy::cast_possible_truncation)]
                 let i = n as i128;
-                <$t>::try_from(i).map_err(|_| expected(&what(), &value))
+                <$t>::try_from(i).map_err(|_| expected_value(&what(), &value))
             }
         }
         impl IntoLuaRet for $t {
@@ -154,7 +189,7 @@ impl FromLuaArg for f64 {
             Value::Number(n) => Ok(n),
             #[allow(clippy::cast_precision_loss)]
             Value::Integer(i) => Ok(i as f64),
-            other => Err(expected("a number", &other)),
+            other => Err(expected("number", &other)),
         }
     }
 }
@@ -186,7 +221,7 @@ impl<T: IntoLuaRet> IntoLuaRet for Option<T> {
 /// The items of a table that is a list: keys exactly `1..=n`, read in order.
 fn list_items<T: FromLuaArg>(value: Value, lua: &Lua) -> Result<Vec<T>, String> {
     let Value::Table(table) = value else {
-        return Err(expected("a list (a table)", &value));
+        return Err(expected("list", &value));
     };
     let mut entries: Vec<(i64, Value)> = Vec::new();
     for pair in table.pairs::<Value, Value>() {
@@ -266,7 +301,7 @@ impl<T: IntoLuaRet, S> IntoLuaRet for HashSet<T, S> {
 
 fn map_entries<K: FromLuaArg, V: FromLuaArg>(value: Value, lua: &Lua) -> Result<Vec<(K, V)>, String> {
     let Value::Table(table) = value else {
-        return Err(expected("a map (a table)", &value));
+        return Err(expected("map", &value));
     };
     let mut entries = Vec::new();
     for pair in table.pairs::<Value, Value>() {

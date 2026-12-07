@@ -108,8 +108,11 @@ pub fn ir(name: &str, doc: &TokenStream, sig: &Sig) -> TokenStream {
     }
 }
 
-/// `let __arg1: T = ::mlua_ir::arg(...)?; ...` and the names to call with.
-pub fn read_args(sig: &Sig, op: &str, lua: &TokenStream) -> (TokenStream, Vec<TokenStream>) {
+/// `let __arg1: T = ::mlua_ir::arg(...)?; ...` and the names to call with. `name` is the function's own name
+/// (`pad`, not `std:text.pad`): an argument it refuses is worded as Luau words one, `invalid argument #2 to 'pad'`.
+/// `first` is the number of the first parameter: 1 for a function, 2 for a method, whose `self` is argument 1 (Luau
+/// counts it).
+pub fn read_args(sig: &Sig, name: &str, lua: &TokenStream, first: usize) -> (TokenStream, Vec<TokenStream>) {
     let mut lets = Vec::new();
     let mut idents: Vec<TokenStream> = Vec::new();
     match sig.context {
@@ -120,12 +123,11 @@ pub fn read_args(sig: &Sig, op: &str, lua: &TokenStream) -> (TokenStream, Vec<To
     for (i, p) in sig.params.iter().enumerate() {
         let ident = format_ident!("__arg{}", i + 1);
         let ty = &p.ty;
-        let pname = &p.name;
-        let index = i + 1;
+        let index = i + first;
         if i + 1 == sig.params.len() && is_variadic(ty) {
-            lets.push(quote! { let #ident: #ty = ::mlua_ir::rest(#lua, &mut __args, #op, #index, #pname)?; });
+            lets.push(quote! { let #ident: #ty = ::mlua_ir::rest(#lua, &mut __args, #name, #index)?; });
         } else {
-            lets.push(quote! { let #ident: #ty = ::mlua_ir::arg(#lua, __args.next(), #op, #index, #pname)?; });
+            lets.push(quote! { let #ident: #ty = ::mlua_ir::arg(#lua, __args.next(), #name, #index)?; });
         }
         idents.push(quote!(#ident));
     }
@@ -135,7 +137,7 @@ pub fn read_args(sig: &Sig, op: &str, lua: &TokenStream) -> (TokenStream, Vec<To
         #own
         let mut __args = __args.into_iter();
         #(#lets)*
-        ::mlua_ir::no_more_args(__args, #op, #count)?;
+        ::mlua_ir::no_more_args(__args, #name, #count, #first)?;
     };
     (body, idents)
 }
@@ -153,11 +155,11 @@ pub fn call_info(module: Option<&str>, name: &str, op: &str, hint: Option<&str>)
     quote! { &::mlua_ir::Call { module: #module, name: #name, op: #op, hint: #hint } }
 }
 
-/// A free function (or a static) as `lua.create_function(...)`, or, async, as the host makes it
-/// (`Host::async_function`, which defaults to mlua's `create_async_function`).
-pub fn lua_function(call: &TokenStream, call_info: &TokenStream, sig: &Sig, op: &str) -> TokenStream {
+/// A free function (or a static) as a function that raises what it refuses (`mlua_ir::__private::function`), or,
+/// async, as the host makes it (`Host::async_function`, which defaults to mlua's `create_async_function`).
+pub fn lua_function(call: &TokenStream, call_info: &TokenStream, sig: &Sig, op: &str, name: &str) -> TokenStream {
     if sig.is_async {
-        let (read, args) = read_args(sig, op, &quote!(&__lua));
+        let (read, args) = read_args(sig, name, &quote!(&__lua), 1);
         let body = quote! {
             #read
             let __fut = #call(#(#args),*);
@@ -170,9 +172,9 @@ pub fn lua_function(call: &TokenStream, call_info: &TokenStream, sig: &Sig, op: 
         let made = async_fn(None, &body);
         quote! { ::mlua_ir::__private::async_function(lua, #call_info, #made)? }
     } else {
-        let (read, args) = read_args(sig, op, &quote!(__lua));
+        let (read, args) = read_args(sig, name, &quote!(__lua), 1);
         quote! {
-            lua.create_function(|__lua: &::mlua_ir::__private::mlua::Lua, __args: ::mlua_ir::__private::mlua::MultiValue| {
+            ::mlua_ir::__private::function(lua, |__lua: &::mlua_ir::__private::mlua::Lua, __args: ::mlua_ir::__private::mlua::MultiValue| {
                 #read
                 ::mlua_ir::__private::call_sync(#call_info, || {
                     ::mlua_ir::IntoReturn::into_return(#call(#(#args),*), __lua, #op)

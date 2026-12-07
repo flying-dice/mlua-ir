@@ -43,9 +43,8 @@ pub fn expand(args: TokenStream, mut block: ItemImpl) -> syn::Result<TokenStream
     let mut fields_ir = Vec::new();
     let mut fields_install = Vec::new();
     let mut methods_ir = Vec::new();
+        let mut to_string_install = Vec::new();
     let mut methods_install = Vec::new();
-    let mut to_string_install = Vec::new();
-    let mut async_methods_install = Vec::new();
     let mut statics_ir = Vec::new();
     let mut statics_install = Vec::new();
 
@@ -98,14 +97,17 @@ pub fn expand(args: TokenStream, mut block: ItemImpl) -> syn::Result<TokenStream
                 let op = format!("{base}:{name}");
                 methods_ir.push(function::ir(&name, &doc, &sig));
                 let mutable = matches!(receiver, Receiver::Mut);
+                let info = function::call_info(module.as_deref(), &qualified, &op, hint.as_deref());
+                // Every method is made into the methods' `__index` table, which mlua fills with the fields' getters:
+                // an async one by the host (`Host::async_function`), a synchronous one as a function that raises what
+                // it refuses (`mlua_ir::__private::function`).
                 methods_install.push(if sig.is_async {
                     if mutable {
                         return Err(syn::Error::new_spanned(&f.sig, "an async method takes `&self`"));
                     }
-                    let (read, args) = function::read_args(&sig, &op, &quote!(&__lua));
-                    let info = function::call_info(module.as_deref(), &qualified, &op, hint.as_deref());
+                    let (read, args) = function::read_args(&sig, &name, &quote!(&__lua), 2);
                     let before = quote! {
-                        let this = ::mlua_ir::__private::this::<Self>(&__lua, __args.pop_front(), #qualified)?;
+                        let this = ::mlua_ir::__private::this::<Self>(&__lua, __args.pop_front(), #name, #short)?;
                     };
                     let body = quote! {
                         #read
@@ -116,22 +118,30 @@ pub fn expand(args: TokenStream, mut block: ItemImpl) -> syn::Result<TokenStream
                         ::mlua_ir::IntoReturn::into_return(__ret, &__lua, #op)
                     };
                     let made = function::async_fn(Some(&before), &body);
-                    // Made by the host into the methods' `__index` table, which mlua fills with the other methods.
-                    async_methods_install.push(quote! {
-                        __index.raw_set(#name, ::mlua_ir::__private::async_function(lua, #info, #made)?)?;
-                    });
-                    quote! {}
-                } else {
-                    let (read, args) = function::read_args(&sig, &op, &quote!(__lua));
-                    let add = if mutable { quote!(add_method_mut) } else { quote!(add_method) };
-                    let info = function::call_info(module.as_deref(), &qualified, &op, hint.as_deref());
                     quote! {
-                        methods.#add(#name, |__lua, this, __args: ::mlua_ir::__private::mlua::MultiValue| {
-                            #read
-                            ::mlua_ir::__private::call_sync(#info, || {
-                                ::mlua_ir::IntoReturn::into_return(this.#ident(#(#args),*), __lua, #op)
-                            })
-                        });
+                        __index.raw_set(#name, ::mlua_ir::__private::async_function(lua, #info, #made)?)?;
+                    }
+                } else {
+                    let (read, args) = function::read_args(&sig, &name, &quote!(__lua), 2);
+                    let (take, binding) = if mutable {
+                        (quote!(this_mut), quote!(let mut this))
+                    } else {
+                        (quote!(this), quote!(let this))
+                    };
+                    quote! {
+                        __index.raw_set(
+                            #name,
+                            ::mlua_ir::__private::function(
+                                lua,
+                                |__lua: &::mlua_ir::__private::mlua::Lua, mut __args: ::mlua_ir::__private::mlua::MultiValue| {
+                                    #binding = ::mlua_ir::__private::#take::<Self>(__lua, __args.pop_front(), #name, #short)?;
+                                    #read
+                                    ::mlua_ir::__private::call_sync(#info, || {
+                                        ::mlua_ir::IntoReturn::into_return(this.#ident(#(#args),*), __lua, #op)
+                                    })
+                                },
+                            )?,
+                        )?;
                     }
                 });
             }
@@ -139,21 +149,20 @@ pub fn expand(args: TokenStream, mut block: ItemImpl) -> syn::Result<TokenStream
                 let op = format!("{base}.{name}");
                 statics_ir.push(function::ir(&name, &doc, &sig));
                 let info = function::call_info(module.as_deref(), &qualified, &op, hint.as_deref());
-                let value = function::lua_function(&quote!(<#self_ty>::#ident), &info, &sig, &op);
+                let value = function::lua_function(&quote!(<#self_ty>::#ident), &info, &sig, &op, &name);
                 statics_install.push(quote! { table.raw_set(#name, #value)?; });
             }
         }
     }
 
-    // Async methods are made by the host (`Host::async_function`), not by mlua's `add_async_method`: an `__index`
-    // table of them, which mlua fills with the synchronous methods when it makes the metatable.
-    let async_index = if async_methods_install.is_empty() {
+    // The methods are made into an `__index` table, which mlua fills with the getters when it makes the metatable.
+    let method_index = if methods_install.is_empty() {
         quote!()
     } else {
         quote! {
             fields.add_meta_field_with("__index", |lua: &::mlua_ir::__private::mlua::Lua| {
                 let __index = lua.create_table()?;
-                #(#async_methods_install)*
+                #(#methods_install)*
                 ::mlua_ir::__private::mlua::Result::Ok(__index)
             });
         }
@@ -182,13 +191,12 @@ pub fn expand(args: TokenStream, mut block: ItemImpl) -> syn::Result<TokenStream
         impl ::mlua_ir::__private::mlua::UserData for #self_ty {
             fn add_fields<F: ::mlua_ir::__private::mlua::UserDataFields<Self>>(fields: &mut F) {
                 fields.add_meta_field("__type", #type_name);
-                #async_index
+                #method_index
                 #(#fields_install)*
             }
 
             fn add_methods<M: ::mlua_ir::__private::mlua::UserDataMethods<Self>>(methods: &mut M) {
                 let _ = &methods;
-                #(#methods_install)*
                 #(#to_string_install)*
             }
         }

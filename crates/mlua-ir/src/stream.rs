@@ -181,7 +181,7 @@ impl<T: IntoLuaRet + MaybeSend + 'static, E: LuaError + MaybeSend> Stream<T, E> 
     fn next_fn() -> crate::AsyncFn {
         Box::new(|lua: Lua, mut args: MultiValue| -> crate::AsyncReturn {
             Box::pin(async move {
-                let this = crate::runtime::this::<Self>(&lua, args.pop_front(), NEXT.name)?;
+                let this = crate::runtime::this::<Self>(&lua, args.pop_front(), "next", "Stream")?;
                 // Any further arguments are unused: drop them before the wait, so a pending read keeps nothing of the
                 // caller's reachable (a coroutine passed along and then abandoned must stay collectable).
                 drop(args);
@@ -225,26 +225,34 @@ impl<T: IntoLuaRet + MaybeSend + 'static, E: LuaError + MaybeSend> Stream<T, E> 
 /// `next` and `items` are made by the host ([`Host::async_function`](crate::Host::async_function)), as every other
 /// async function and method is, never by mlua's `add_async_method` or `create_async_function`: so the host decides
 /// how a read waits (a scheduler's leaf; a cancelled task dropping its read at once), and a script that shadowed
-/// `coroutine` before its first stream cannot break them. `next` goes into an `__index` table, which mlua fills with
-/// the synchronous methods when it makes the metatable.
+/// `coroutine` before its first stream cannot break them. The methods go into an `__index` table, which mlua fills
+/// with nothing else (a stream has no fields): `items` and `close` are functions that raise what they refuse, as
+/// every function is ([`crate::raise`]).
 impl<T: IntoLuaRet + MaybeSend + 'static, E: LuaError + MaybeSend> UserData for Stream<T, E> {
     fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
         fields.add_meta_field_with("__index", |lua: &Lua| {
             let index = lua.create_table()?;
             index.raw_set("next", crate::host::async_function(lua, &NEXT, Self::next_fn())?)?;
+            index.raw_set(
+                "items",
+                crate::raise::function(lua, |lua, mut args| {
+                    let this = crate::runtime::this::<Self>(lua, args.pop_front(), "items", "Stream")?;
+                    let items = crate::host::async_function(lua, &ITEMS, Self::items_fn(this.op, this.shared.clone()))?;
+                    Ok(MultiValue::from_vec(vec![Value::Function(items)]))
+                })?,
+            )?;
+            index.raw_set(
+                "close",
+                crate::raise::function(lua, |lua, mut args| {
+                    crate::runtime::this::<Self>(lua, args.pop_front(), "close", "Stream")?.shared.close();
+                    Ok(MultiValue::new())
+                })?,
+            )?;
             Ok(index)
         });
     }
 
-    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_method("items", |lua, this, ()| {
-            crate::host::async_function(lua, &ITEMS, Self::items_fn(this.op, this.shared.clone()))
-        });
-        methods.add_method("close", |_, this, ()| {
-            this.shared.close();
-            Ok(())
-        });
-    }
+    fn add_methods<M: UserDataMethods<Self>>(_: &mut M) {}
 }
 
 #[cfg(test)]

@@ -45,7 +45,7 @@ impl FromLuaArg for Bytes {
         match value {
             Value::String(s) => Ok(Bytes(s.as_bytes().to_vec())),
             Value::Buffer(b) => Ok(Bytes(b.to_vec())),
-            other => Err(expected("a string or a buffer", &other)),
+            other => Err(expected("string or buffer", &other)),
         }
     }
 }
@@ -90,7 +90,7 @@ impl FromLuaArg for Buffer {
     fn from_lua_arg(value: Value, _: &Lua) -> Result<Self, String> {
         match value {
             Value::Buffer(b) => Ok(Buffer(b.to_vec())),
-            other => Err(expected("a buffer", &other)),
+            other => Err(expected("buffer", &other)),
         }
     }
 }

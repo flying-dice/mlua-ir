@@ -264,7 +264,7 @@ pub fn object(input: DeriveInput) -> syn::Result<TokenStream> {
                     ::mlua_ir::__private::mlua::Value::UserData(ud) if ud.is::<Self>() => {
                         ud.borrow::<Self>().map(|r| ::core::clone::Clone::clone(&*r)).map_err(|e| e.to_string())
                     }
-                    other => Err(::mlua_ir::expected(concat!("a ", #short), other)),
+                    other => Err(::mlua_ir::expected(#short, other)),
                 }
             }
         }

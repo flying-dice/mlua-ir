@@ -68,7 +68,7 @@ macro_rules! callback_arity {
             fn from_lua_arg(value: Value, lua: &Lua) -> Result<Self, String> {
                 match value {
                     Value::Function(func) => Ok(Callback { func, lua: lua.weak(), _signature: PhantomData }),
-                    other => Err(expected("a function", &other)),
+                    other => Err(expected("function", &other)),
                 }
             }
         }

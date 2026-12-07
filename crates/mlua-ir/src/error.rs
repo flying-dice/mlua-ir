@@ -4,8 +4,11 @@
 //! whose `tostring` is `std:fs.read: not_found: <message>`. Its kinds are a declared union, so a script branches on
 //! `err.kind` with the checker's help instead of parsing a string.
 //!
-//! Returned (`Result<T, E>`) is the default. Raised (`Result<T, Raise<E>>`) is for a module whose convention is
-//! to raise; [`Caught`] and [`Raised`] read a raised error back, typed, from what `pcall` caught.
+//! Returned (`Result<T, E>`) is the default, and the house rule: bad content (input, I/O, the network) is a value the
+//! script checks, `(nil, err)`. Raised (`Result<T, Raise<E>>`) is for a module whose convention is to raise; it
+//! raises that same table (`error(err, 0)`), so `pcall` catches the table itself, and [`Caught`] and [`Raised`] give
+//! it back typed. Wrong usage (a bad argument) is neither: it is raised as a plain string, worded as Luau words its
+//! own (see the `raise` module's docs).
 
 use std::any::type_name;
 use std::fmt;
@@ -47,10 +50,20 @@ pub fn common_fields() -> Vec<Field> {
 /// The error as a script sees it.
 pub fn error_value<E: LuaError>(error: &E, lua: &Lua, op: &'static str) -> mlua::Result<Value> {
     let data = serde_json::to_value(error).map_err(mlua::Error::external)?;
-    build(lua, op, error.kind(), &error.to_string(), &data)
+    build(lua, type_name::<E>(), op, error.kind(), &error.to_string(), &data)
 }
 
-fn build(lua: &Lua, op: &str, kind: &str, message: &str, data: &serde_json::Value) -> mlua::Result<Value> {
+/// The metatable field that says which Rust error type a table is, for [`Caught::of`].
+const TYPE_FIELD: &str = "__mlua_ir_error";
+
+fn build(
+    lua: &Lua,
+    rust_type: &str,
+    op: &str,
+    kind: &str,
+    message: &str,
+    data: &serde_json::Value,
+) -> mlua::Result<Value> {
     let table = match to_serde(data, lua)? {
         Value::Table(table) => table,
         _ => lua.create_table()?,
@@ -58,6 +71,7 @@ fn build(lua: &Lua, op: &str, kind: &str, message: &str, data: &serde_json::Valu
     table.raw_set("message", message)?;
     table.raw_set("op", op)?;
     let meta = lua.create_table()?;
+    meta.raw_set(TYPE_FIELD, rust_type)?;
     let text = format!("{op}: {kind}: {message}");
     meta.raw_set("__tostring", lua.create_function(move |_, _: Value| Ok(text.clone()))?)?;
     table.set_metatable(Some(meta))?;
@@ -73,14 +87,22 @@ impl<E> From<E> for Raise<E> {
     }
 }
 
-/// What travels inside mlua's error while a raised error unwinds to the script's `pcall`.
+/// What travels inside mlua's error while a raised error leaves its function: the function's wrapper raises it
+/// as the table a returned error is ([`RaisedError::table`]).
 #[derive(Debug)]
-struct RaisedError {
+pub(crate) struct RaisedError {
     rust_type: &'static str,
     op: &'static str,
     kind: &'static str,
     message: String,
     data: serde_json::Value,
+}
+
+impl RaisedError {
+    /// The error as a script sees it: the same table a returned error is.
+    pub(crate) fn table(&self, lua: &Lua) -> mlua::Result<Value> {
+        build(lua, self.rust_type, self.op, self.kind, &self.message, &self.data)
+    }
 }
 
 impl fmt::Display for RaisedError {
@@ -117,26 +139,17 @@ impl Shape for Caught {
 }
 
 impl Caught {
-    /// The error of type `E` this is, if it is one.
+    /// The error of type `E` this is, if it is one: a table a call of this module raised (or returned).
     pub fn of<E: LuaError>(self) -> Option<Raised<E>> {
-        let Value::Error(error) = self.0 else { return None };
-        let raised = error.downcast_ref::<RaisedError>()?;
-        (raised.rust_type == type_name::<E>()).then(|| Raised {
-            op: raised.op,
-            kind: raised.kind,
-            message: raised.message.clone(),
-            data: raised.data.clone(),
-            _error: PhantomData,
-        })
+        let Value::Table(table) = &self.0 else { return None };
+        let marker: Option<String> = table.metatable()?.raw_get(TYPE_FIELD).ok()?;
+        (marker.as_deref() == Some(type_name::<E>())).then(|| Raised { table: self.0, _error: PhantomData })
     }
 }
 
-/// A raised `E`, read back from what `pcall` caught: the same table a returned `E` is.
+/// A raised `E`, read back from what `pcall` caught: the table itself, the same one a returned `E` is.
 pub struct Raised<E> {
-    op: &'static str,
-    kind: &'static str,
-    message: String,
-    data: serde_json::Value,
+    table: Value,
     _error: PhantomData<E>,
 }
 
@@ -147,7 +160,7 @@ impl<E: LuaError> Shape for Raised<E> {
 }
 
 impl<E: LuaError> IntoLuaRet for Raised<E> {
-    fn into_lua_ret(self, lua: &Lua, _: &'static str) -> mlua::Result<Value> {
-        build(lua, self.op, self.kind, &self.message, &self.data)
+    fn into_lua_ret(self, _: &Lua, _: &'static str) -> mlua::Result<Value> {
+        Ok(self.table)
     }
 }

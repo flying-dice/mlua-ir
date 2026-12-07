@@ -20,6 +20,7 @@ mod harvest;
 mod host;
 mod null;
 mod object;
+mod raise;
 mod registry;
 mod returns;
 mod runtime;
@@ -30,7 +31,7 @@ mod validate;
 
 pub use bytes::{Buffer, Bytes};
 pub use callback::{Callback, name_params};
-pub use convert::{FromLuaArg, IntoLuaRet, SerdeShape, expected, from_serde, to_serde};
+pub use convert::{FromLuaArg, IntoLuaRet, SerdeShape, expected, expected_value, from_serde, to_serde, type_of};
 pub use error::{Caught, LuaError, Raise, Raised, common_fields, error_value};
 pub use foreign::Foreign;
 pub use host::{AsyncFn, AsyncReturn, Body, Call, Erased, Host, set_host};
@@ -62,7 +63,8 @@ impl<T> MaybeSend for T {}
 #[doc(hidden)]
 pub mod __private {
     pub use crate::host::{async_function, call_async, call_sync};
-    pub use crate::runtime::this;
+    pub use crate::raise::function;
+    pub use crate::runtime::{this, this_mut};
     pub use inventory;
     pub use mlua;
     pub use serde_json;

@@ -78,45 +78,49 @@ fn every_doc_example_runs() {
 #[test]
 fn what_the_declarations_refuse_is_refused_at_run_time() {
     let cases: &[(&str, &str)] = &[
-        (r#"require("std:text").pad("x", -1)"#, "std:text.pad: argument #2 'width': expected a whole number from 0 to 4294967295, got -1"),
-        (r#"require("std:text").pad("x", 1.5)"#, "argument #2 'width': expected a whole number"),
-        (r#"require("std:text").pad("x", "3")"#, "argument #2 'width': expected a whole number from 0 to 4294967295, got \"3\""),
-        (r#"require("std:text").pad("x", 3, "extra")"#, "std:text.pad: takes 2 arguments, got more"),
-        (r#"require("std:geo").distance({ x = 0, y = 0, lable = "a" }, { x = 0, y = 0 })"#, "unknown field `lable`"),
-        (r#"require("std:geo").distance({ x = 0 }, { x = 0, y = 0 })"#, "missing field `y`"),
-        (r#"require("std:dir").list("src", { recursve = true })"#, "unknown field `recursve`"),
-        (r#"require("vnd:docker_models").line({ Names = "/x" })"#, "Names: expected a list (a table), got \"/x\""),
-        (r#"require("vnd:docker_models").line({ Labels = { "a=b" } })"#, "Labels key `1`: expected a string, got 1"),
-        (r#"require("std:dir").list("src", { max_depth = "5" })"#, "max_depth: expected a whole number from 0 to 4294967295, got \"5\""),
-        (r#"require("std:geo").distance({ x = 0, y = "1" }, { x = 0, y = 0 })"#, "y: expected a number, got \"1\""),
-        (r#"require("std:log").write("loud", "x")"#, "expected one of \"debug\", \"info\", \"warn\", \"error\", got \"loud\""),
+        (r#"require("std:text").pad("x", -1)"#, "invalid argument #2 to 'pad' (whole number from 0 to 4294967295 expected, got -1)"),
+        (r#"require("std:text").pad("x", 1.5)"#, "invalid argument #2 to 'pad' (whole number from 0 to 4294967295 expected, got 1.5)"),
+        (r#"require("std:text").pad("x", "3")"#, "invalid argument #2 to 'pad' (whole number from 0 to 4294967295 expected, got string)"),
+        (r#"require("std:text").pad("x", 3, "extra")"#, "invalid argument #3 to 'pad' (too many arguments: it takes 2)"),
+        (r#"require("std:geo").distance({ x = 0, y = 0, lable = "a" }, { x = 0, y = 0 })"#, "invalid argument #1 to 'distance' (unknown field `lable`, expected one of x, y, label)"),
+        (r#"require("std:geo").distance({ x = 0 }, { x = 0, y = 0 })"#, "invalid argument #1 to 'distance' (missing field `y`"),
+        (r#"require("std:dir").list("src", { recursve = true })"#, "invalid argument #2 to 'list' (unknown field `recursve`"),
+        (r#"require("vnd:docker_models").line({ Names = "/x" })"#, "invalid argument #1 to 'line' (Names: list expected, got string)"),
+        (r#"require("vnd:docker_models").line({ Labels = { "a=b" } })"#, "Labels key `1`: string expected, got number"),
+        (r#"require("std:dir").list("src", { max_depth = "5" })"#, "invalid argument #2 to 'list' (max_depth: whole number from 0 to 4294967295 expected, got string)"),
+        (r#"require("std:geo").distance({ x = 0, y = "1" }, { x = 0, y = 0 })"#, "invalid argument #1 to 'distance' (y: number expected, got string)"),
+        (r#"require("std:log").write("loud", "x")"#, "invalid argument #1 to 'write' (one of \"debug\", \"info\", \"warn\", \"error\" expected, got \"loud\")"),
         (r#"require("std:draw").area({ kind = "triangle" })"#, "`kind` must be one of \"circle\", \"rect\""),
         (r#"require("std:draw").area({ kind = "circle", r = 1, w = 2 })"#, "unknown field `w`, expected one of r"),
         (r#"require("vnd:docker_models").line({ Names = { first = "/x" } })"#, "Names: a list has only the keys 1, 2, 3, ...; found the key `first`"),
-        (r#"require("std:labels").keys({ 1, 2 })"#, "argument #1 'labels'"),
-        (r#"require("std:labels").parse({ [1] = "a=b", [3] = "c=d" })"#, "a list has no holes; item 2 is missing"),
-        (r#"require("std:collections").Counter.new():add("x")"#, "std:collections.Counter:add: argument #1 'n'"),
-        (r#"require("std:time").Duration.seconds(1):plus({})"#, "expected a Duration"),
-        (r#"require("std:time").describe("soon")"#, "expected a Duration, got \"soon\"; or expected a number"),
+        (r#"require("std:labels").keys({ 1, 2 })"#, "invalid argument #1 to 'keys' (key 1: string expected, got number)"),
+        (r#"require("std:labels").parse({ [1] = "a=b", [3] = "c=d" })"#, "invalid argument #1 to 'parse' (a list has no holes; item 2 is missing)"),
+        (r#"require("std:collections").Counter.new():add("x")"#, "invalid argument #2 to 'add' (whole number from -9223372036854775808 to 9223372036854775807 expected, got string)"),
+        (r#"require("std:time").Duration.seconds(1):plus({})"#, "invalid argument #2 to 'plus' (Duration expected, got table)"),
+        (r#"require("std:time").describe("soon")"#, "invalid argument #1 to 'describe' (Duration expected, got string; or number expected, got string)"),
         (r#"require("std:names").describe("-bad")"#, "`-bad` is not a container name"),
         (r#"require("vnd:docker_models").line({ Nmaes = { "/x" } })"#, "unknown field `Nmaes`, expected one of Id, Names"),
-        (r#"require("vnd:docker_models").line({ State = "sleeping" })"#, "State: expected one of \"\", \"created\", \"running\""),
+        (r#"require("vnd:docker_models").line({ State = "sleeping" })"#, "State: one of \"\", \"created\", \"running\""),
         (r#"require("std:math2").TAU = 3"#, "readonly"),
-        (r#"require("std:collections").Counter.new().increment()"#, "bad argument `self` to `Counter.increment`"),
-        (r#"require("std:task").Clock.new().wait(1)"#, "bad argument `self` to `Clock.wait`"),
-        (r#"require("std:blob").to_hex(1)"#, "std:blob.to_hex: argument #1 'data': expected a string or a buffer, got 1"),
-        (r#"require("std:blob").length("abc")"#, "std:blob.length: argument #1 'data': expected a buffer, got \"abc\""),
+        (r#"require("std:collections").Counter.new().increment()"#, "missing argument #1 to 'increment' (Counter expected)"),
+        (r#"require("std:task").Clock.new().wait(1)"#, "invalid argument #1 to 'wait' (Clock expected, got number)"),
+        (r#"require("std:blob").to_hex(1)"#, "invalid argument #1 to 'to_hex' (string or buffer expected, got number)"),
+        (r#"require("std:blob").length("abc")"#, "invalid argument #1 to 'length' (buffer expected, got string)"),
         (r#"require("nope:module")"#, "no module named \"nope:module\""),
     ];
+    let mut wrong = Vec::new();
     for (code, expected) in cases {
         match run("refusal", code) {
-            Ok(()) => panic!("`{code}` was not refused"),
+            Ok(()) => wrong.push(format!("`{code}` was not refused")),
             Err(e) => {
                 let text = e.to_string();
-                assert!(text.contains(expected), "`{code}`\n  expected: {expected}\n  got: {text}");
+                if !text.contains(expected) {
+                    wrong.push(format!("`{code}`\n  expected: {expected}\n  got: {text}"));
+                }
             }
         }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[test]
@@ -127,7 +131,7 @@ fn a_foreign_body_is_checked_before_it_is_read() {
         docker:create_container("x", { Image = "nginx", HostConfig = { RestartPolicy = { Name = "sometimes" } } })
     "#;
     let err = run("body", code).expect_err("a restart policy Docker does not have");
-    assert!(err.to_string().contains("HostConfig.RestartPolicy.Name: expected one of"), "{err}");
+    assert!(err.to_string().contains("HostConfig.RestartPolicy.Name: one of"), "{err}");
 }
 
 #[test]

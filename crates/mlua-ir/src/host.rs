@@ -103,9 +103,36 @@ pub trait Host: Send + Sync + 'static {
     /// }
     /// ```
     ///
-    /// It may also wrap `f` (a leaf rule, a scheduler's own yield) before it makes the function.
+    /// It may also wrap `f` (a leaf rule, a scheduler's own yield) before it makes the function. What `f` returns
+    /// leads with a flag the function that raises reads (`true`, or `false` and the value to raise): pass the values
+    /// on as they are. mlua-ir wraps the function this returns itself.
     fn async_function(&self, lua: &Lua, _call: &Call, f: AsyncFn) -> mlua::Result<Function> {
         lua.create_async_function(f)
+    }
+
+    /// The Lua function that raises a value: `error`. mlua-ir wraps every function a script calls in a few lines of
+    /// Luau that raise what the function reports: a wrong argument as a string worded as Luau words it, a module's
+    /// raised error as a table (an error mlua returns from Rust would reach the script as an error object). It
+    /// builds that wrapper once for each Lua state, from this function.
+    ///
+    /// The default is the global `error` as it is when the first function is made (when a module is installed). A
+    /// host whose scripts can change their globals returns the built-in it kept from before any script ran.
+    fn raise_function(&self, lua: &Lua) -> mlua::Result<Function> {
+        global_error(lua)
+    }
+}
+
+fn global_error(lua: &Lua) -> mlua::Result<Function> {
+    lua.globals()
+        .raw_get::<Option<Function>>("error")?
+        .ok_or_else(|| mlua::Error::runtime("mlua-ir raises through the global `error`, and there is none"))
+}
+
+/// The function mlua-ir's wrappers raise with: the host's ([`Host::raise_function`]), else the global `error`.
+pub(crate) fn raise_function(lua: &Lua) -> mlua::Result<Function> {
+    match HOST.get() {
+        Some(host) => host.raise_function(lua),
+        None => global_error(lua),
     }
 }
 
@@ -117,13 +144,32 @@ pub fn set_host(host: impl Host) -> bool {
 }
 
 /// Makes an async function's Lua function: by the host when there is one ([`Host::async_function`]), by mlua
-/// otherwise.
+/// otherwise, and wrapped as every function is (see [`Host::raise_function`]).
+///
+/// What the host is given reports its outcome as the first value, ahead of the results: `true`, or `false` and the
+/// value to raise. A host passes the values on as they are; the wrapper that raises them is made here.
 #[doc(hidden)]
 pub fn async_function(lua: &Lua, call: &Call, f: AsyncFn) -> mlua::Result<Function> {
-    match HOST.get() {
+    let f = reporting(f);
+    let made = match HOST.get() {
         Some(host) => host.async_function(lua, call, f),
         None => lua.create_async_function(f),
-    }
+    }?;
+    crate::raise::raising(lua, made)
+}
+
+/// `f`, its outcome reported for the wrapper that raises ([`crate::raise::finish`]).
+fn reporting(f: AsyncFn) -> AsyncFn {
+    Box::new(move |lua: Lua, args: MultiValue| -> AsyncReturn {
+        // not held across the wait: a pending call must not keep a dropped engine alive
+        let weak = lua.weak();
+        let done = f(lua, args);
+        Box::pin(async move {
+            let outcome = done.await;
+            let lua = weak.upgrade();
+            crate::raise::finish(&lua, outcome)
+        })
+    })
 }
 
 #[doc(hidden)]
