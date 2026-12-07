@@ -15,9 +15,9 @@
 //!   .. }` whose `tostring` is a plain sentence.
 //! - **What a script's function raised** while Rust called it ([`Callback::call`](crate::Callback::call)) is raised
 //!   again unchanged: the same string, the same table. Nothing the script wrote runs on the way (its `__tostring`
-//!   is not read), and the registry lets go of the value once it is raised again: it is collected when the script
-//!   lets go of it too. A value the module drops instead waits in the registry until the next registry value takes
-//!   its slot, or until a callback's error is raised again.
+//!   is not read). The value is kept in the registry while Rust holds the error; once the error is gone (raised
+//!   again, or dropped by the module), the registry lets go of it when the mlua-ir function whose call it happened
+//!   in returns ([`Expiry`]), and the value is collected when the script lets go of it too.
 //!
 //! Anything else (an error from the engine, from a host) passes through as it always did: as mlua's error object.
 //!
@@ -30,9 +30,11 @@
 
 use std::ffi::c_void;
 use std::fmt;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use mlua::chunk::Compiler;
-use mlua::{FromLuaMulti, Function, LightUserData, Lua, MultiValue, RegistryKey, Table, Value};
+use mlua::{AnyUserData, FromLuaMulti, Function, LightUserData, Lua, MultiValue, RegistryKey, Table, Value};
 
 use crate::error::RaisedError;
 
@@ -57,13 +59,63 @@ pub(crate) fn refuse(message: String) -> mlua::Error {
 /// text is for a host that prints the error ([`describe`]).
 ///
 /// A dropped [`RegistryKey`] only queues its slot: the value stays in the registry until the slot is taken again or
-/// the registry is told to let go (`expire_registry_values`). [`failure`] lets go once it has the value, inside the
-/// call: nothing lets go when a [`Callback`](crate::Callback) is dropped, which the collector can do, and the
-/// collector may not call into the state.
+/// the registry is told to let go (`expire_registry_values`), which the [`Expiry`] of its state does. Its fields drop
+/// in order: the slot is queued before the error stops counting as alive.
 #[derive(Debug)]
 pub(crate) struct ScriptRaised {
     value: RegistryKey,
+    #[expect(dead_code, reason = "held for its count: the error is alive while it is")]
+    alive: Arc<()>,
     text: String,
+}
+
+/// When an engine's registry lets go of the values of script errors that are gone: when an mlua-ir function returns
+/// ([`finish`]), a normal call that holds the state, and only after a script's error was kept. Never from a
+/// destructor: a [`Callback`](crate::Callback) or an error a module keeps in an object is dropped by the collector,
+/// which may not call into the state.
+///
+/// A call that keeps no script's error pays one flag read when it returns. While a module keeps one past its call,
+/// every function's return lets the registry go of what has been dropped, until no script's error is left.
+#[derive(Debug, Default)]
+pub(crate) struct Expiry {
+    /// Set when a script's error is kept; cleared when the registry lets go with no script's error left.
+    pending: AtomicBool,
+    /// One count for each script's error alive, besides this one.
+    alive: Arc<()>,
+}
+
+impl Expiry {
+    /// Lets the registry go of the values of script errors that are gone, if one was kept since it last did.
+    #[inline]
+    pub(crate) fn settle(&self, lua: &Lua) {
+        if self.pending.load(Ordering::Relaxed) {
+            self.expire(lua);
+        }
+    }
+
+    #[cold]
+    fn expire(&self, lua: &Lua) {
+        // counted first: an error still alive is dropped later, and must find the flag set
+        let none_alive = Arc::strong_count(&self.alive) == 1;
+        lua.expire_registry_values();
+        if none_alive {
+            self.pending.store(false, Ordering::Relaxed);
+        }
+    }
+
+    /// Keeps `value`, a script's error, in the registry, until the error is gone and a function returns.
+    fn keep(lua: &Lua, value: Value, text: String) -> mlua::Result<ScriptRaised> {
+        let expiry = expiry(lua)?;
+        let value = lua.create_registry_value(value)?;
+        expiry.pending.store(true, Ordering::Relaxed);
+        Ok(ScriptRaised { value, alive: Arc::clone(&expiry.alive), text })
+    }
+}
+
+/// The engine's [`Expiry`], made with its [`RAISING`] table.
+pub(crate) fn expiry(lua: &Lua) -> mlua::Result<Arc<Expiry>> {
+    let kept = raising_state(lua)?.raw_get::<AnyUserData>("expiry")?;
+    Ok(Arc::clone(&*kept.borrow::<Arc<Expiry>>()?))
 }
 
 impl fmt::Display for ScriptRaised {
@@ -81,8 +133,8 @@ fn script_raised(lua: &Lua, value: Value) -> mlua::Error {
         return *error;
     }
     let text = describe(&value);
-    match lua.create_registry_value(value) {
-        Ok(value) => mlua::Error::external(ScriptRaised { value, text }),
+    match Expiry::keep(lua, value, text) {
+        Ok(raised) => mlua::Error::external(raised),
         // Unreachable short of the state running out of memory: a registry slot is all this takes.
         Err(error) => error,
     }
@@ -134,8 +186,8 @@ end
     )
 }
 
-/// Where an engine keeps what it raises with, in its registry: a table of the built-in `error` and `pcall` and of a
-/// wrapper factory for each number of results. In the registry, which no script reaches, and not in the app data,
+/// Where an engine keeps what it raises with, in its registry: a table of the built-in `error` and `pcall`, of its
+/// [`Expiry`] and of a wrapper factory for each number of results. In the registry, which no script reaches, and not in the app data,
 /// which cannot take a value while a host holds some of its own (an `AppDataRef`).
 const RAISING: &str = "mlua-ir raising";
 
@@ -148,6 +200,7 @@ fn raising_state(lua: &Lua) -> mlua::Result<Table> {
     let state = lua.create_table()?;
     state.raw_set("error", crate::host::built_in(lua, "error")?)?;
     state.raw_set("pcall", crate::host::built_in(lua, "pcall")?)?;
+    state.raw_set("expiry", lua.create_any_userdata(Arc::new(Expiry::default()))?)?;
     lua.set_named_registry_value(RAISING, &state)?;
     Ok(state)
 }
@@ -187,26 +240,32 @@ pub(crate) fn raising(lua: &Lua, native: Function, results: usize) -> mlua::Resu
 }
 
 /// The values a native function gives its wrapper: the results as they are, or, when the call failed with what the
-/// wrapper raises, the mark, the value and whether the caller's position goes in front.
+/// wrapper raises, the mark, the value and whether the caller's position goes in front. The call is over: the
+/// registry lets go of the script errors it dropped ([`Expiry::settle`]).
 #[inline]
-pub(crate) fn finish(lua: &Lua, result: mlua::Result<MultiValue>) -> mlua::Result<MultiValue> {
+pub(crate) fn finish(lua: &Lua, expiry: &Expiry, result: mlua::Result<MultiValue>) -> mlua::Result<MultiValue> {
     match result {
-        Ok(values) => Ok(values),
-        Err(error) => failure(lua, error),
+        Ok(values) => {
+            expiry.settle(lua);
+            Ok(values)
+        }
+        Err(error) => {
+            let failed = failure(lua, error);
+            expiry.settle(lua);
+            failed
+        }
     }
 }
 
+#[cold]
 fn failure(lua: &Lua, error: mlua::Error) -> mlua::Result<MultiValue> {
     let (raised, positioned) = if let Some(Refusal(message)) = error.downcast_ref::<Refusal>() {
         (Value::String(lua.create_string(message)?), true)
     } else if let Some(raised) = error.downcast_ref::<RaisedError>() {
         (raised.table(lua)?, false)
     } else if let Some(ScriptRaised { value, .. }) = error.downcast_ref::<ScriptRaised>() {
-        let value = lua.registry_value::<Value>(value)?;
-        // the slot is let go of now, not when another value takes it: the value lives as long as the script keeps it
-        drop(error);
-        lua.expire_registry_values();
-        (value, false)
+        // the error drops here, and the registry lets go of the value when the call is over (`finish`)
+        (lua.registry_value::<Value>(value)?, false)
     } else {
         return Err(error);
     };
@@ -222,7 +281,8 @@ where
     A: FromLuaMulti,
     F: Fn(&Lua, A) -> mlua::Result<MultiValue> + mlua::MaybeSend + 'static,
 {
-    let native = lua.create_function(move |lua, args: A| finish(lua, f(lua, args)))?;
+    let expiry = expiry(lua)?;
+    let native = lua.create_function(move |lua, args: A| finish(lua, &expiry, f(lua, args)))?;
     raising(lua, native, results)
 }
 

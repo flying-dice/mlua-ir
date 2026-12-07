@@ -89,6 +89,19 @@ pub mod errors {
         f.call().is_err()
     }
 
+    /// How many of `f(1)` to `f(times)` raised: every error is held until the last call, then all are dropped.
+    pub fn ignoring_each(f: Callback<fn(i64) -> ()>, times: i64) -> i64 {
+        let held: Vec<mlua::Result<()>> = (1..=times).map(|i| f.call(i)).collect();
+        held.iter().filter(|outcome| outcome.is_err()).count().try_into().unwrap_or(i64::MAX)
+    }
+
+    /// Whether `f` raised, told after a wait; what it raised is held over the wait, then dropped.
+    pub async fn ignoring_later(f: Callback<fn() -> ()>) -> bool {
+        let outcome = f.call();
+        tokio::task::yield_now().await;
+        outcome.is_err()
+    }
+
     /// A tally of named counts.
     #[derive(Debug, Deserialize, Shape)]
     pub struct Tally {
@@ -678,15 +691,68 @@ fn a_callback_s_error_raised_again_is_collected_once_the_script_lets_go_of_it() 
 }
 
 #[test]
-fn a_callback_s_error_the_module_drops_is_collected_after_the_next_registry_value_or_raised_error() {
-    // the documented limit: a dropped error's slot is only queued, and dropping the callback does not free it
-    let dropped = "assert(errors.ignoring(function() error(value) end))";
-    for (then, how) in [
-        ("assert(errors.ignoring(function() error({}) end))", "the next registry value takes its slot"),
-        ("assert(not pcall(errors.apply, function() error({}) end, 1))", "a callback's error is raised again"),
-    ] {
-        assert!(collected_after(dropped, then), "a dropped error is collected once {how}");
-    }
+fn a_callback_s_error_the_module_drops_is_collected_once_the_call_returns() {
+    // nothing takes its slot afterwards, and the call returns without raising
+    assert!(collected_after("assert(errors.ignoring(function() error(value) end))", ""));
+}
+
+/// Whether every value a callback raised in `call` (`values[1]` to `values[3]`) is collected after it.
+fn all_collected_after(call: &str) -> bool {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+    let lua = mlua::Lua::new();
+    mlua_ir::install(&lua).expect("the modules install");
+    runtime.block_on(
+        lua.load(format!(
+            r#"
+            errors = require("@test/errors")
+            weak = setmetatable({{}}, {{ __mode = "v" }})
+            local values = {{ {{}}, {{}}, {{}} }}
+            for i, value in values do weak[i] = value end
+            {call}
+            "#
+        ))
+        .set_name("=script")
+        .exec_async(),
+    )
+    .expect("the script runs");
+    lua.gc_collect().expect("a collection");
+    lua.load("return next(weak) == nil").eval().expect("the script runs")
+}
+
+#[test]
+fn several_callback_errors_a_module_holds_and_drops_are_collected_once_the_call_returns() {
+    // three slots queued at once: the next values would take only the newest, and the call raises nothing
+    assert!(all_collected_after("assert(errors.ignoring_each(function(i) error(values[i]) end, 3) == 3)"));
+    // and the next calls that each drop one error do not keep the older ones
+    assert!(all_collected_after(
+        r#"
+        assert(errors.ignoring_each(function(i) error(values[i]) end, 3) == 3)
+        for _ = 1, 3 do assert(errors.ignoring(function() error({}) end)) end
+        "#
+    ));
+}
+
+#[test]
+fn callback_errors_held_over_another_function_s_call_are_collected_once_the_holding_call_returns() {
+    // the fourth call runs a function that returns while the first three errors are still held
+    assert!(all_collected_after(
+        r#"
+        local raised = errors.ignoring_each(function(i)
+            if i <= 3 then error(values[i]) end
+            assert(errors.double(i) == 2 * i)
+        end, 4)
+        assert(raised == 3, tostring(raised))
+        "#
+    ));
+}
+
+#[test]
+fn a_callback_error_an_async_function_holds_over_a_wait_is_collected_once_it_returns() {
+    assert!(all_collected_after(
+        r#"
+        for i = 1, 3 do assert(errors.ignoring_later(function() error(values[i]) end)) end
+        "#
+    ));
 }
 
 /// Runs the test named `name` alone, in a process of its own with `CHILD` set: an abort ends that process, and the

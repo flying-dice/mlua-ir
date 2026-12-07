@@ -14,8 +14,7 @@ use crate::shape::Shape;
 
 /// A script's function and its state. Dropping one touches neither the state nor its registry: a callback a module
 /// keeps in an object is dropped by the collector, when nothing may call into the state. What a callback raised and
-/// the module dropped waits in the registry until the next value takes its slot, or until a callback's error is
-/// raised again (see [`crate::raise`]).
+/// the module dropped is let go of when the mlua-ir function whose call dropped it returns (see [`crate::raise`]).
 pub struct Callback<F> {
     func: Function,
     lua: WeakLua,

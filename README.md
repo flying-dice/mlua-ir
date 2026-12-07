@@ -83,11 +83,12 @@ The house error model, in every module by default (neoc decision 034):
   built-in `pcall`, and a function that passes the error on (`Result<T, mlua::Error>`) raises it again as it was: the
   callback's string with the callback's position, the very table it raised. Nothing the script wrote runs on the way
   (a host that prints the error gets a table's type and address, never its `__tostring`). The value waits in the
-  registry while Rust holds the error, and the registry lets go of it once it is raised again: it is collected when
-  the script lets go of it too. One limit: an error a module drops instead of raising (a callback kept in an object
-  that ignores a failure, say) stays in the registry until the next registry value takes its slot, or until a
-  callback's error is raised again, whichever comes first. Dropping a callback does not free it: a callback an object
-  keeps is dropped by the collector, which may not call into the state.
+  registry while Rust holds the error. Once the error is gone, raised again or dropped by the module (however many it
+  held), the registry lets go of the value when the mlua-ir function whose call it happened in returns, and the value
+  is collected when the script lets go of it too. That is the only place it happens: never when a callback or an
+  error is dropped, which the collector can do, and the collector may not call into the state. A call that kept no
+  script's error pays one flag read for it; while a module keeps one past its call (in an object, say), every
+  function's return lets the registry go of what has been dropped, until none is left.
 
 mlua's own error objects and words (`error converting Lua nil to function`, `bad argument`, `runtime error:`,
 `error mutably borrowing userdata`) do not reach a script from any of these. What still does: an error a host or a

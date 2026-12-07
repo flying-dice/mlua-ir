@@ -23,7 +23,7 @@
 
 use std::any::Any;
 use std::future::Future;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use mlua::{Function, Lua, MultiValue};
 
@@ -165,7 +165,7 @@ pub fn set_host(host: impl Host) -> bool {
 /// wrapper knows and the value to raise. A host passes the values on as they are; the wrapper is made here.
 #[doc(hidden)]
 pub fn async_function(lua: &Lua, call: &Call, results: usize, f: AsyncFn) -> mlua::Result<Function> {
-    let f = reporting(f);
+    let f = reporting(f, crate::raise::expiry(lua)?);
     let made = match HOST.get() {
         Some(host) => host.async_function(lua, call, f),
         None => lua.create_async_function(f),
@@ -174,15 +174,16 @@ pub fn async_function(lua: &Lua, call: &Call, results: usize, f: AsyncFn) -> mlu
 }
 
 /// `f`, its outcome reported for the wrapper that raises ([`crate::raise::finish`]).
-fn reporting(f: AsyncFn) -> AsyncFn {
+fn reporting(f: AsyncFn, expiry: Arc<crate::raise::Expiry>) -> AsyncFn {
     Box::new(move |lua: Lua, args: MultiValue| -> AsyncReturn {
         // not held across the wait: a pending call must not keep a dropped engine alive
         let weak = lua.weak();
         let done = f(lua, args);
+        let expiry = Arc::clone(&expiry);
         Box::pin(async move {
             let outcome = done.await;
             let lua = weak.upgrade();
-            crate::raise::finish(&lua, outcome)
+            crate::raise::finish(&lua, &expiry, outcome)
         })
     })
 }
